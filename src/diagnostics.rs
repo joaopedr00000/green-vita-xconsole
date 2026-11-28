@@ -9,6 +9,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DIR: &str = "ux0:data/xcloud-rust";
 static LOG_STATUS: AtomicU64 = AtomicU64::new(0);
+static SESSION:AtomicU64=AtomicU64::new(0);
+pub(crate) fn begin_comparison_session(){SESSION.fetch_add(1,Ordering::Relaxed);step("comparison_session","BEGIN");}
+pub(crate) fn end_comparison_session(){step("comparison_session","END");}
 pub(crate) fn log_status()->u64{LOG_STATUS.load(Ordering::Relaxed)}
 const MAX_EVENTS: usize = 512;
 const QUEUE_CAPACITY: usize = 128;
@@ -134,7 +137,7 @@ pub(crate) fn initialize() {
                             std::fs::OpenOptions::new().create(true).append(true).open(&path)
                         }else{std::fs::File::create(&path)};
                         if let Ok(mut out)=opened{
-                            if initialized || writeln!(out,"GreenVita {} | build {} | UTC epoch {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),epoch).is_ok(){
+                            if initialized || writeln!(out,"GreenVita {} | build {} | engine=MODERN | stream_base=35984d23ae6a30b723db4807041ebf48c09c7092 | binary_commit={} | UTC epoch {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch).is_ok(){
                                 initialized=true;file=Some(out);
                             }
                         }
@@ -171,7 +174,7 @@ fn write_record(stage: &str, result: &str) {
     initialize();
     if let Some(Some(tx)) = SENDER.get() {
         // All callers pass fixed internal labels or locally computed numeric aggregates.
-        if tx.try_send(format!("{stage}: {result}")).is_err() {
+        if tx.try_send(format!("engine=MODERN session={} {stage}: {result}",SESSION.load(Ordering::Relaxed))).is_err() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
         }
     }

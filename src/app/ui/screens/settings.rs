@@ -29,6 +29,7 @@ pub enum Command {
     SetCategory(u8),
     SelectRow(usize),
     Legacy,
+    ConfirmMode(bool),
 }
 
 #[derive(Clone)]
@@ -157,7 +158,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     if active&&changed{response.scroll_to_me(Some(egui::Align::Center));}
                     if response.clicked(){commands.push(Command::SelectRow(index).into());}
                     if matches!(row,SettingsRow::Legacy){
-                        ui.small(if pt{"Abre o cliente original 0.1.8 separado. Encerre o jogo antes; pode exigir novo login. Para retornar, abra GreenVita pelo LiveArea."}else{"Opens separate original 0.1.8 client. End the stream first; sign-in may be required. Reopen GreenVita from LiveArea to return."});
+                        ui.small(if pt{"Modo Moderno · original 0.1.8 incluído no mesmo VPK. Encerre o jogo antes de reiniciar."}else{"Modern mode · original 0.1.8 bundled in the same VPK. End the stream before restarting."});
                         if !app.legacy_status.is_empty(){ui.colored_label(theme.text_bright,&app.legacy_status);}
                     }
                 }
@@ -165,6 +166,18 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                 if app.settings_category==6{ui.small(i18n.text("settings-wifi-turbo-hint"));}
             });
         });
+    });
+    if app.legacy_confirm{show_restart_dialog(ctx,app,commands);}
+}
+fn show_restart_dialog(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
+    let pt=app.settings.locale.as_str().starts_with("pt");
+    egui::Window::new(if pt{"Reiniciar aplicativo?"}else{"Restart application?"}).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).fixed_size(egui::vec2(370.0,132.0)).show(ctx,|ui|{
+        ui.label(if crate::legacy::is_legacy(){if pt{"Reiniciar para aplicar o streaming Moderno?"}else{"Restart to apply Modern streaming?"}}else{if pt{"Reiniciar para aplicar o streaming Legacy original 0.1.8?"}else{"Restart to apply original Legacy 0.1.8 streaming?"}});
+        ui.add_space(12.0);
+        ui.horizontal(|ui|{
+            for yes in [false,true]{let label=if pt{if yes{"Sim"}else{"Não"}}else{if yes{"Yes"}else{"No"}};if ui.add_sized(egui::vec2(150.0,36.0),egui::Button::new(label).fill(if app.legacy_yes==yes{egui::Color32::from_rgb(16,124,16)}else{egui::Color32::from_rgb(37,41,37)})).clicked(){commands.push(Command::ConfirmMode(yes).into());}}
+        });
+        ui.small(if pt{"←/→ escolher · X confirmar · O cancelar"}else{"←/→ choose · X confirm · O cancel"});
     });
 }
 fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
@@ -178,7 +191,7 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::GameFrontTouchStickClicks{enabled,..}=>format!("{}: {}",i18n.text("settings-front-touch-stick-clicks"),state(*enabled)),
         SettingsRow::CloudRegion=>{let host=app.settings.preferred_cloud_region.as_deref();let name=host.and_then(|h|app.service.api.config.cloud.regions.iter().find(|r|r.host==h)).map(|r|r.name.as_str()).unwrap_or("Auto");format!("{}: {name} ›",i18n.text("settings-cloud-region"))},
         SettingsRow::StreamingProfile(p)=>format!("{}: {} ›",i18n.text("settings-stream-profile"),i18n.text(match p{StreamProfile::LowLatency=>"settings-profile-low",StreamProfile::Balanced=>"settings-profile-balanced",StreamProfile::Quality=>"settings-profile-quality"})),
-        SettingsRow::Legacy=>if app.legacy_confirm{if pt{"Confirmar abertura do GreenVita original"}else{"Confirm launch of original GreenVita"}}else{if pt{"Usar versão antiga do streaming"}else{"Use old streaming version"}}.into(),
+        SettingsRow::Legacy=>if pt{"Usar versão antiga do streaming: Não"}else{"Use old streaming version: Off"}.into(),
         SettingsRow::StreamDebug(v)=>format!("{}: {}",i18n.text("settings-stream-debug-info"),state(*v)),
         SettingsRow::HudPage=>{let pages=if pt{["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};format!("{}: {} ›",if pt{"Painel"}else{"Panel"},pages[app.settings.hud_page.min(5) as usize])},
         SettingsRow::HudOpacity=>format!("{}: {}% ›",if pt{"Opacidade"}else{"Opacity"},app.settings.hud_opacity),
@@ -194,6 +207,7 @@ fn host_text(i18n:&I18n,id:&'static str,host:&str)->String{let mut args=FluentAr
 
 impl App {
     pub(crate) fn handle_settings_input(&mut self, command: InputCommand) -> Result<()> {
+        if self.legacy_confirm{match command{InputCommand::MoveLeft|InputCommand::MoveRight=>self.legacy_yes=!self.legacy_yes,InputCommand::Confirm=>return self.handle_settings_command(Command::ConfirmMode(self.legacy_yes)),InputCommand::Back=>return self.handle_settings_command(Command::ConfirmMode(false)),_=>{}}return Ok(());}
         let rows = settings_rows(self);
         match command {
             InputCommand::MoveUp => {
@@ -302,7 +316,8 @@ impl App {
         match command {
             Command::SetCategory(category)=>{self.settings_category=category.min(7);self.legacy_confirm=false;self.legacy_status.clear();if let AppState::Settings{selected,..}=&mut self.state{*selected=0;}}
             Command::SelectRow(index)=>{if let AppState::Settings{selected,..}=&mut self.state{if *selected!=index{self.legacy_confirm=false;}*selected=index;}let rows=settings_rows(self);return self.confirm_settings_row(&rows);}
-            Command::Legacy=>{let pt=self.settings.locale.as_str().starts_with("pt");if !matches!(&self.state,AppState::Settings{return_to,..} if matches!(return_to.as_ref(),AppState::TitleList{..}|AppState::ModeSelect{..}|AppState::ConsoleList{..})){self.legacy_status=if pt{"Encerre a sessão antes de trocar de cliente."}else{"End the session before switching clients."}.into();self.legacy_confirm=false;}else if !self.legacy_confirm{self.legacy_confirm=true;}else{self.legacy_confirm=false;self.legacy_status=match crate::legacy::launch(){Ok(())=>if pt{"Abrindo cliente original..."}else{"Opening original client..."}.into(),Err(e)=>e};}}
+            Command::Legacy=>{let pt=self.settings.locale.as_str().starts_with("pt");if !matches!(&self.state,AppState::Settings{return_to,..} if matches!(return_to.as_ref(),AppState::TitleList{..}|AppState::ModeSelect{..}|AppState::ConsoleList{..})){self.legacy_status=if pt{"Encerre a sessão antes de reiniciar."}else{"End the session before restarting."}.into();}else{self.legacy_confirm=true;self.legacy_yes=false;}}
+            Command::ConfirmMode(yes)=>{if self.legacy_confirm{self.legacy_confirm=false;if yes{if let Err(e)=crate::legacy::request(){self.legacy_status=e;}}}}
             Command::ToggleLocaleExpanded => {
                 let expanded = matches!(
                     &self.state,

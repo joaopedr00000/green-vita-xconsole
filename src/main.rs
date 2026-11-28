@@ -15,6 +15,7 @@ mod shell;
 mod streaming;
 mod updates;
 mod legacy;
+mod favorites;
 
 use api_xbox::api::{
     ApiClient, ApiClientConfig, Console, ConsolesResponse, StreamKind, WaitTimeResponse,
@@ -48,6 +49,12 @@ mod fs_utils {
 }
 
 fn main() -> anyhow::Result<()> {
+    legacy::boot();
+    let result=run_app();
+    if legacy::requested(){legacy::finish().map_err(anyhow::Error::msg)?;}
+    result
+}
+fn run_app()->anyhow::Result<()>{
     let _app_util = safe_memory::AppUtil::initialize()?;
     diagnostics::initialize();
     let runtime = tokio::runtime::Builder::new_current_thread()

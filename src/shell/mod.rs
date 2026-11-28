@@ -69,6 +69,7 @@ pub async fn run(mut app: App) -> Result<()> {
     let mut last_present=Instant::now();
 
     loop {
+        if crate::legacy::requested(){crate::native_input::disable();return Ok(());}
         let loop_started_at = Instant::now();
         let mut egui_events = Vec::new();
         let mut direct_commands = Vec::new();
@@ -254,6 +255,7 @@ pub async fn run(mut app: App) -> Result<()> {
         );
 
         app.tick().await?;
+        if crate::legacy::requested(){crate::native_input::disable();return Ok(());}
         let output = app.state.streaming().map(|s| s.direct_video_output());
         let perf=output.is_some() && app.settings.lab_performance_clocks;
         if perf && performance_mode.is_none(){performance_mode=Some(crate::experimental::PerformanceMode::engage());}
@@ -307,6 +309,7 @@ pub async fn run(mut app: App) -> Result<()> {
         for command in ui_commands {
             app.handle_command(command).await?;
         }
+        if crate::legacy::requested(){crate::native_input::disable();return Ok(());}
         if !matches!(&app.state, AppState::Streaming(s) if !s.paused) { crate::native_input::disable(); }
 
         // Complete UI uploads and vertex conversion before claiming a video texture.

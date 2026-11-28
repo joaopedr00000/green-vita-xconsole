@@ -26,7 +26,7 @@ fn filtered_title_indices(app: &App) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(index, title)| {
-            ((!app.favorites_only || app.settings.favorites.contains(&title.id)) && (query.is_empty()
+            ((!app.favorites_only || app.favorites.contains(&title.id)) && (query.is_empty()
                 || contains_case_insensitive(title.display_name(), query)
                 || contains_case_insensitive(&title.id, query)))
             .then_some(index)
@@ -64,7 +64,7 @@ fn title_rows(
     filtered
         .iter()
         .filter_map(|index| app.service.titles.get(*index))
-        .map(|title| (if app.settings.favorites.contains(&title.id){format!("\u{2605} {}",title.display_name())}else{title.display_name().to_owned()}, title.icon.clone()))
+        .map(|title| (if app.favorites.contains(&title.id){format!("\u{2605} {}",title.display_name())}else{title.display_name().to_owned()}, title.icon.clone()))
         .collect()
 }
 
@@ -308,7 +308,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
 
                 ui.add_space(6.0);
                 let pt=app.settings.locale.as_str().starts_with("pt");
-                let saved=app.settings.favorites.contains(&title.id);
+                let saved=app.favorites.contains(&title.id);
                 if ui.add_sized(egui::vec2(ui.available_width(),32.0),egui::Button::new(egui::RichText::new(match (pt,saved){(true,true)=>"★ Remover favorito (△)",(true,false)=>"☆ Adicionar favorito (△)",(false,true)=>"★ Remove favorite (△)",_=>"☆ Add favorite (△)"}).color(if saved{egui::Color32::from_rgb(255,205,80)}else{theme.text_bright}))).clicked(){commands.push(Command::ToggleFavorite.into());}
                 ui.add_space(4.0);
 
@@ -617,7 +617,7 @@ impl App {
             Command::ToggleFavoritesList => {self.favorites_only=!self.favorites_only;self.set_title_search_query(self.title_search_query.clone());}
             Command::ToggleFavorite => {
                 if let AppState::TitleList{selected}=&self.state {
-                    if filtered_title_indices(self).contains(selected){if let Some(title)=self.service.titles.get(*selected){let id=title.id.clone();if !self.settings.favorites.remove(&id){self.settings.favorites.insert(id);}self.settings.save();self.set_title_search_query(self.title_search_query.clone());}}
+                    if filtered_title_indices(self).contains(selected){if let Some(title)=self.service.titles.get(*selected){let id=title.id.clone();if !self.favorites.remove(&id){self.favorites.insert(id);}if let Err(e)=crate::favorites::save(&self.favorites){eprintln!("Favorite save failed: {e:#}");self.favorites=crate::favorites::load();}self.set_title_search_query(self.title_search_query.clone());}}
                 }
             }
         }
