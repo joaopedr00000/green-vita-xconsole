@@ -318,8 +318,8 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                 row_index+=1;
                 ui.small(if pt{"Recuperação adaptativa da fila de vídeo: automática."}else{"Adaptive video queue recovery: automatic."});
                 ui.separator();
-                ui.heading(if pt{"Laboratório 0.3.4"}else{"0.3.4 Lab"});
-                ui.small(if pt{"Decoder Public e três texturas BGR565: fixos."}else{"Public decoder and three BGR565 textures: fixed."});
+                ui.heading(if pt{"Desempenho e áudio"}else{"Performance and audio"});
+                ui.small(if pt{"Vídeo 720p, cadência adaptativa automática."}else{"720p video, automatic adaptive cadence."});
                 if checkbox_row(ui,selected_index==row_index,app.settings.lab_performance_clocks,if pt{"Frequências de desempenho".into()}else{"Performance clocks".into()}){commands.push(Command::ToggleLab(1).into());}row_index+=1;
                 if focus_row(ui,selected_index==row_index,format!("{}: {}% >",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150))){commands.push(Command::ToggleLab(2).into());}row_index+=1;
                 ui.separator();

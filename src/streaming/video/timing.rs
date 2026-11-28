@@ -59,7 +59,7 @@ impl Cadence{
     }
     pub fn period(&self,fallback:Option<u64>)->Option<u64>{match self.active{30=>Some(33_333),60=>Some(16_667),_=>fallback}}
 }
-/// Restore 0.3.4's normal 2–6 AU capacity. A new decoder or recovery
+/// Bound the normal queue to 4–6 AUs. A new decoder or recovery
 /// keyframe gets all six slots so startup/IDR bursts can make progress.
 pub(crate) fn queue_limit(period:Option<u64>,primed:bool,clean_idr:bool)->usize{
     if !primed || clean_idr{return 6;}
@@ -171,17 +171,17 @@ pub(crate) fn startup_floor_us(period:u64,submitted:u64)->u64{
     match submitted{1=>nominal.max(20_000),2..=15=>nominal,_=>feed_floor_us(period)}
 }
 /// Distinguish isolated 30-fps-looking RTP gaps from a sustained slowdown.
-/// Speed up immediately; two consecutive valid slow intervals are needed to
-/// change the pacing floor. The independent 8-interval HUD cadence is unchanged.
+/// Require three consecutive fast or eight slow intervals to change the
+/// pacing floor. The independent 8-interval HUD cadence is unchanged.
 #[derive(Default)]
-pub(crate) struct FeedCadence{period:u64,slow_run:u8}
+pub(crate) struct FeedCadence{period:u64,slow_run:u8,fast_run:u8}
 impl FeedCadence{
     pub fn observe(&mut self,raw:Option<u64>)->(u64,bool){
         let old=self.period;
         match raw{
-            Some(13_000..=20_000)=>{self.period=16_667;self.slow_run=0;}
-            Some(27_000..=40_000)=>{self.slow_run=self.slow_run.saturating_add(1);if self.slow_run>=2{self.period=33_333;}}
-            _=>{self.slow_run=0;}
+            Some(13_000..=20_000)=>{self.slow_run=0;self.fast_run=self.fast_run.saturating_add(1);if self.fast_run>=3{self.period=16_667;}}
+            Some(27_000..=40_000)=>{self.fast_run=0;self.slow_run=self.slow_run.saturating_add(1);if self.slow_run>=8{self.period=33_333;}}
+            _=>{self.slow_run=0;self.fast_run=0;}
         }
         if self.period==0{self.period=16_667;}
         (self.period,old!=self.period)
@@ -203,7 +203,11 @@ impl FeedCadence{
         assert_eq!(c.observe(Some(33_333)),(16_667,false));
         assert_eq!(c.observe(Some(16_667)),(16_667,false));
         assert_eq!(c.observe(Some(33_333)),(16_667,false));
+        for _ in 0..6{assert_eq!(c.observe(Some(33_333)),(16_667,false));}
         assert_eq!(c.observe(Some(33_333)),(33_333,true));
+        assert_eq!(c.observe(Some(16_667)),(33_333,false));
+        assert_eq!(c.observe(Some(16_667)),(33_333,false));
         assert_eq!(c.observe(Some(16_667)),(16_667,true));
     }
 }
+

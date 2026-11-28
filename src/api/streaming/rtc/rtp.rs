@@ -390,7 +390,7 @@ impl VideoRtp {
         }
         let period=self.cadence.period(self.source_frame_duration_us);
         let (feed_period_us,changed)=self.feed_cadence.observe(stats.source_frame_duration_us);
-        if changed{crate::diagnostics::decoder_trace_feed(feed_period_us,stats.source_frame_duration_us.unwrap_or(0));}
+        if changed{crate::diagnostics::step("decoder_feed_cadence",if feed_period_us==33_333{"30_FPS"}else{"60_FPS"});}
         if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
             // A saturated queue is not an AVCDEC error. Keep accepted AUs in order,
             // wait for IDR after a lost reference, and never increment generation here.

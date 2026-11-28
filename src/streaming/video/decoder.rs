@@ -269,7 +269,6 @@ pub(super) struct FrameTiming{pub enqueued:Instant,pub stages:DecodeStages,pub g
 
 pub struct HwVideoDecoder {
     backend: PublicDecoder,
-    trace_id:u64,
     decode_size:(u32,u32),
     calls_by_result:super::timing::CallStats,
     pacing:super::timing::PaceStats,
@@ -284,8 +283,7 @@ impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
         crate::diagnostics::step("lab_decoder","PUBLIC");
-        let trace_id=crate::diagnostics::decoder_trace_begin();
-        Ok(Self{backend,trace_id,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
+        Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
             ever_output:false})
@@ -304,17 +302,13 @@ impl HwVideoDecoder {
         let gap_us=self.last_submit.replace(started).map_or(0,|v|started.saturating_duration_since(v).as_micros() as u64);
         self.pacing.record(gap_us,feed_period_us,paced_wait_us);
         let bytes=data.len();
-        let returned=self.backend.decode(data,target,pts);
-        if returned.is_err(){crate::diagnostics::decoder_trace_event(self.trace_id,self.seq,"DECODE_ERROR",gap_us);}
-        let returned=returned?;
+        let returned=self.backend.decode(data,target,pts)?;
         let call_us=started.elapsed().as_micros() as u64;
         self.calls_by_result.record(returned.is_some(),call_us);
         timing.stages.decode_us=call_us;
         self.pending.push(pts,(timing,started,self.seq));
         self.call_total_us=self.call_total_us.saturating_add(call_us);
         self.call_max_us=self.call_max_us.max(call_us);
-        let previous_lag=self.last_lag;
-        let mut matched_ordinal=None;
         let result=if let Some(id)=returned{
             self.outputs+=1;self.no_output=0;
             if !self.ever_output{
@@ -322,7 +316,6 @@ impl HwVideoDecoder {
                 crate::diagnostics::decoder_startup_info(self.seq,self.pending.len(),self.started.elapsed().as_micros() as u64);
             }
             if let Some((mut original,submitted,ordinal))=self.pending.take(id){
-                matched_ordinal=Some(ordinal);
                 let lag=self.seq.saturating_sub(ordinal);
                 if self.last_lag!=Some(lag){
                     crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());
@@ -351,9 +344,6 @@ impl HwVideoDecoder {
             }
             None
         };
-        if self.seq<=32 || returned.is_none() || previous_lag!=self.last_lag || matched_ordinal.is_none(){
-            crate::diagnostics::decoder_trace_au(self.trace_id,self.seq,pts,returned,matched_ordinal,self.pending.len(),gap_us,call_us,feed_period_us,super::timing::startup_floor_us(feed_period_us,self.seq.saturating_sub(1)),paced_wait_us,timing.stages.queue_us,nal_mask,bytes);
-        }
         self.peak_pending=self.peak_pending.max(self.pending.len());
         if self.last_report.elapsed().as_secs()>=5{
             let calls=self.outputs+self.empty;

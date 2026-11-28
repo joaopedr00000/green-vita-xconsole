@@ -89,7 +89,7 @@ impl VideoDecodeWorker {
     pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>,feed_period_us:u64) -> bool {
         let generation=self.generation.load(Ordering::Acquire);
         let primed=self.primed_generation.load(Ordering::Acquire)==generation;
-        let pending_limit=super::timing::queue_limit(Some(feed_period_us),primed,clean_idr);
+        let pending_limit=super::timing::queue_limit(Some(feed_period_us),primed,clean_idr).max(if source_frame_duration_us.is_some_and(|p|(13_000..=20_000).contains(&p)){6}else{4});
         if self.access_units.len() >= pending_limit {
             metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
             return false;

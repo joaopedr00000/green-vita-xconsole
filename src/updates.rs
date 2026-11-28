@@ -34,6 +34,7 @@ pub(crate) async fn check_for_update() -> Option<String> {
         .json().await.ok()?;
     let current = version_rank(CURRENT_VERSION)?;
     releases.as_array()?.iter()
+        .filter(|release| release.get("draft").and_then(|v|v.as_bool())==Some(false) && release.get("prerelease").and_then(|v|v.as_bool())==Some(false))
         .filter_map(|release| release.get("tag_name").and_then(|t| t.as_str()))
         .filter_map(|tag| version_rank(tag).map(|rank| (tag, rank)))
         .filter(|(_, rank)| *rank > current)
