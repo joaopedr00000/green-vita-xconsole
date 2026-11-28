@@ -135,6 +135,10 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
         });
         ui.vertical(|ui|{
             ui.heading(egui::RichText::new(categories[app.settings_category.min(7) as usize]).size(23.0).color(theme.text_bright));ui.add_space(5.0);
+            let selection_id=ui.make_persistent_id("settings_last_selection");
+            let selection=(app.settings_category,*selected);
+            let changed=ui.data(|d|d.get_temp::<(u8,usize)>(selection_id))!=Some(selection);
+            ui.data_mut(|d|d.insert_temp(selection_id,selection));
             smooth_scroll_area(ui,"settings_category_rows",|ui|{
                 if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});}
                 if app.settings_category==4{ui.small(if pt{"Sincronização extrema: automática"}else{"Extreme synchronization: automatic"});}
@@ -150,7 +154,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     let active=*selected==index;
                     let button=egui::Button::new(egui::RichText::new(label).size(16.0).color(if active{egui::Color32::WHITE}else{theme.text_bright})).fill(if active{theme.accent}else{egui::Color32::from_rgb(37,41,37)});
                     let response=ui.add_sized(egui::vec2(ui.available_width(),34.0),button);
-                    if active{response.scroll_to_me(Some(egui::Align::Center));}
+                    if active&&changed{response.scroll_to_me(Some(egui::Align::Center));}
                     if response.clicked(){commands.push(Command::SelectRow(index).into());}
                     if matches!(row,SettingsRow::Legacy){
                         ui.small(if pt{"Abre o cliente original 0.1.8 separado. Encerre o jogo antes; pode exigir novo login. Para retornar, abra GreenVita pelo LiveArea."}else{"Opens separate original 0.1.8 client. End the stream first; sign-in may be required. Reopen GreenVita from LiveArea to return."});
@@ -193,11 +197,13 @@ impl App {
         let rows = settings_rows(self);
         match command {
             InputCommand::MoveUp => {
+                self.legacy_confirm=false;
                 if let AppState::Settings { selected, .. } = &mut self.state {
                     *selected = move_prev(*selected, rows.len());
                 }
             }
             InputCommand::MoveDown => {
+                self.legacy_confirm=false;
                 if let AppState::Settings { selected, .. } = &mut self.state {
                     *selected = move_next(*selected, rows.len());
                 }
@@ -295,7 +301,7 @@ impl App {
     pub(crate) fn handle_settings_command(&mut self, command: Command) -> Result<()> {
         match command {
             Command::SetCategory(category)=>{self.settings_category=category.min(7);self.legacy_confirm=false;self.legacy_status.clear();if let AppState::Settings{selected,..}=&mut self.state{*selected=0;}}
-            Command::SelectRow(index)=>{if let AppState::Settings{selected,..}=&mut self.state{*selected=index;}let rows=settings_rows(self);return self.confirm_settings_row(&rows);}
+            Command::SelectRow(index)=>{if let AppState::Settings{selected,..}=&mut self.state{if *selected!=index{self.legacy_confirm=false;}*selected=index;}let rows=settings_rows(self);return self.confirm_settings_row(&rows);}
             Command::Legacy=>{let pt=self.settings.locale.as_str().starts_with("pt");if !matches!(&self.state,AppState::Settings{return_to,..} if matches!(return_to.as_ref(),AppState::TitleList{..}|AppState::ModeSelect{..}|AppState::ConsoleList{..})){self.legacy_status=if pt{"Encerre a sessão antes de trocar de cliente."}else{"End the session before switching clients."}.into();self.legacy_confirm=false;}else if !self.legacy_confirm{self.legacy_confirm=true;}else{self.legacy_confirm=false;self.legacy_status=match crate::legacy::launch(){Ok(())=>if pt{"Abrindo cliente original..."}else{"Opening original client..."}.into(),Err(e)=>e};}}
             Command::ToggleLocaleExpanded => {
                 let expanded = matches!(
