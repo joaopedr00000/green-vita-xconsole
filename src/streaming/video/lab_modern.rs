@@ -158,7 +158,10 @@ impl ModernDecoder {
         direct_target: VideoTextureTarget,
         input_pts:u64,
     ) -> Result<Option<u64>> {
-        let input_size=super::timing::pad_access_unit(access_unit).map_err(anyhow::Error::msg)?;
+        self.decode_with_padding(access_unit,direct_target,input_pts,64)
+    }
+    pub(super) fn decode_with_padding(&mut self,access_unit:&mut Vec<u8>,direct_target:VideoTextureTarget,input_pts:u64,padding:usize)->Result<Option<u64>>{
+        let input_size=super::lab_transform::pad(access_unit,padding).map_err(anyhow::Error::msg)?;
         unsafe {
             let au = SceAvcdecAu {
                 pts: SceVideodecTimeStamp {

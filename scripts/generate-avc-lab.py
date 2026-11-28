@@ -3,10 +3,14 @@
 import hashlib, json, pathlib, re, struct, subprocess
 out=pathlib.Path("lab-fixtures")
 out.mkdir(exist_ok=True)
-for name,idrs in [("single",[0]),("multi",[0,2,3])]:
+for name,idrs in [("single",[0]),("multi",[0,2,3]),("small",[0,2,3]),("small_weighted_off",[0,2,3])]:
     w,h=1280,720
     raw=out/f"{name}.h264"
-    subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i",f"testsrc2=size={w}x{h}:rate=60","-frames:v","120","-an","-c:v","libx264","-pix_fmt","yuv420p","-profile:v","main","-level:v","3.2","-preset","veryfast","-tune","zerolatency","-threads","1","-crf","23","-forced-idr","1","-force_key_frames","expr:"+"+".join(f"eq(n,{i})" for i in idrs),"-x264-params","aud=1:repeat-headers=1:ref=1:bframes=0:keyint=120:min-keyint=1:scenecut=0:slices=1","-f","h264",str(raw)],check=True)
+    # A mostly static scene gives small P slices without removing references.
+    source=f"color=c=gray:size={w}x{h}:rate=60" if name.startswith("small") else f"testsrc2=size={w}x{h}:rate=60"
+    params="aud=1:repeat-headers=1:ref=1:bframes=0:keyint=120:min-keyint=1:scenecut=0:slices=1"
+    if name=="small_weighted_off":params+=":weightp=0"
+    subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i",source,"-frames:v","120","-an","-c:v","libx264","-pix_fmt","yuv420p","-profile:v","main","-level:v","3.2","-preset","veryfast","-tune","zerolatency","-threads","1","-crf","23","-forced-idr","1","-force_key_frames","expr:"+"+".join(f"eq(n,{i})" for i in idrs),"-x264-params",params,"-f","h264",str(raw)],check=True)
     meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_frames","-select_streams","v:0","-of","json",str(raw)]))
     stream=meta["streams"][0]
     frames=meta["frames"]
@@ -40,4 +44,19 @@ for name,idrs in [("single",[0]),("multi",[0,2,3])]:
     pack=b"GVAVC01\0"+struct.pack("<III",w,h,len(aus))+b"".join(struct.pack("<I",len(a))+a for a in aus)
     (out/f"{name}.aupack").write_bytes(pack)
     print(f"{name} IDR AUs={[i+1 for i in idrs]} SPS={info} bytes={len(pack)} sha256={hashlib.sha256(pack).hexdigest()}",flush=True)
+    # Software reference: verify AUD insertion/removal changes no decoded pixels.
+    def decoded_hash(path):
+        return subprocess.check_output(["ffmpeg","-hide_banner","-loglevel","error","-xerror","-i",str(path),"-map","0:v:0","-pix_fmt","yuv420p","-f","hash","-hash","sha256","-"])
+    expected=decoded_hash(raw)
+    for mode in ["insert","remove"]:
+        altered=out/f"{name}-{mode}.h264"
+        changed=[]
+        for au in aus:
+            starts=list(re.finditer(rb"\x00\x00(?:\x00)?\x01",au))
+            parts=[au[m.start():starts[i+1].start() if i+1<len(starts) else len(au)] for i,m in enumerate(starts) if au[m.end()]&31!=9]
+            changed.append((b"\x00\x00\x00\x01\x09\xf0" if mode=="insert" else b"")+b"".join(parts))
+        altered.write_bytes(b"".join(changed))
+        assert decoded_hash(altered)==expected,(name,mode,"software decoded pixels changed")
+        altered.unlink()
+    print(f"{name} software_yuv_sha256={expected.decode().strip()} small_au_count={sum(len(a)<100 for a in aus)}",flush=True)
     raw.unlink()
