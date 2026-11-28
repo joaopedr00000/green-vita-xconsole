@@ -117,6 +117,7 @@ pub async fn run(mut app: App) -> Result<()> {
             {
                 direct_commands.push(command);
             }
+            if !ime_owned_event && !app.menu.open {if let Event::ControllerButtonDown{button,..}=&event{use sdl2::controller::Button;match (&app.state,button){(AppState::TitleList{..},Button::Y)=>direct_commands.push(crate::app::ui::screens::title_list::Command::ToggleFavorite.into()),(AppState::TitleList{..},Button::LeftShoulder|Button::RightShoulder)=>direct_commands.push(crate::app::ui::screens::title_list::Command::ToggleFavoritesList.into()),(AppState::Settings{..},Button::LeftShoulder)=>direct_commands.push(crate::app::ui::screens::settings::Command::SetCategory((app.settings_category+7)%8).into()),(AppState::Settings{..},Button::RightShoulder)=>direct_commands.push(crate::app::ui::screens::settings::Command::SetCategory((app.settings_category+1)%8).into()),_=>{}}}}
             let split_gameplay=matches!(&app.state,AppState::Streaming(s) if !s.paused && s.front_touch_stick_clicks(&app.settings));
             let split_touch_event=split_gameplay && matches!(&event,Event::FingerDown{touch_id:1,..}|Event::FingerMotion{touch_id:1,..}|Event::FingerUp{touch_id:1,..});
             if !split_touch_event && let Some(egui_event) = map_pointer_event(

@@ -184,6 +184,7 @@ impl App {
             | AppState::Streaming(_) => self.state.active_title_id().map(str::to_owned),
             _ => None,
         };
+        self.settings_category=0;self.legacy_confirm=false;self.legacy_status.clear();
         let return_to = std::mem::replace(&mut self.state, AppState::ModeSelect { selected: 0 });
         self.set_state(AppState::Settings {
             return_to: Box::new(return_to),

@@ -15,6 +15,8 @@ const INITIAL_OVERLAY_DURATION: Duration = Duration::from_millis(800);
 pub enum Command {
     OpenSearch,
     SetSearch(String),
+    ToggleFavorite,
+    ToggleFavoritesList,
 }
 
 fn filtered_title_indices(app: &App) -> Vec<usize> {
@@ -24,9 +26,9 @@ fn filtered_title_indices(app: &App) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter_map(|(index, title)| {
-            (query.is_empty()
+            ((!app.favorites_only || app.settings.favorites.contains(&title.id)) && (query.is_empty()
                 || contains_case_insensitive(title.display_name(), query)
-                || contains_case_insensitive(&title.id, query))
+                || contains_case_insensitive(&title.id, query)))
             .then_some(index)
         })
         .collect()
@@ -62,7 +64,7 @@ fn title_rows(
     filtered
         .iter()
         .filter_map(|index| app.service.titles.get(*index))
-        .map(|title| (title.display_name().to_owned(), title.icon.clone()))
+        .map(|title| (if app.settings.favorites.contains(&title.id){format!("\u{2605} {}",title.display_name())}else{title.display_name().to_owned()}, title.icon.clone()))
         .collect()
 }
 
@@ -150,10 +152,11 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                     }
                 });
                 ui.add_space(4.0);
-
+                let pt=app.settings.locale.as_str().starts_with("pt");
+                if ui.add_sized(egui::vec2(ui.available_width(),32.0),egui::Button::new(if app.favorites_only{if pt{"★ Favoritos · L/R: Todos"}else{"★ Favorites · L/R: All"}}else{if pt{"Todos · L/R: Favoritos"}else{"All · L/R: Favorites"}}).fill(if app.favorites_only{theme.accent}else{egui::Color32::from_rgb(37,39,42)})).clicked(){commands.push(Command::ToggleFavoritesList.into());}
                 if filtered.is_empty() && !app.service.titles.is_empty() {
                     ui.centered_and_justified(|ui| {
-                        ui.colored_label(theme.text, i18n.text("title-search-empty"));
+                        ui.colored_label(theme.text, if app.favorites_only&&app.title_search_query.trim().is_empty(){if app.settings.locale.as_str().starts_with("pt"){"Nenhum favorito".into()}else{"No favorites".into()}}else{i18n.text("title-search-empty")});
                     });
                 } else {
                     let rows = title_rows(app, &filtered, &i18n);
@@ -303,7 +306,11 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                     );
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(6.0);
+                let pt=app.settings.locale.as_str().starts_with("pt");
+                let saved=app.settings.favorites.contains(&title.id);
+                if ui.add_sized(egui::vec2(ui.available_width(),32.0),egui::Button::new(egui::RichText::new(match (pt,saved){(true,true)=>"★ Remover favorito (△)",(true,false)=>"☆ Adicionar favorito (△)",(false,true)=>"★ Remove favorite (△)",_=>"☆ Add favorite (△)"}).color(if saved{egui::Color32::from_rgb(255,205,80)}else{theme.text_bright}))).clicked(){commands.push(Command::ToggleFavorite.into());}
+                ui.add_space(4.0);
 
                 egui::ScrollArea::vertical()
                     .id_salt("title_details_description")
@@ -607,6 +614,12 @@ impl App {
         match command {
             Command::OpenSearch => self.title_search_requested = true,
             Command::SetSearch(query) => self.set_title_search_query(query),
+            Command::ToggleFavoritesList => {self.favorites_only=!self.favorites_only;self.set_title_search_query(self.title_search_query.clone());}
+            Command::ToggleFavorite => {
+                if let AppState::TitleList{selected}=&self.state {
+                    if filtered_title_indices(self).contains(selected){if let Some(title)=self.service.titles.get(*selected){let id=title.id.clone();if !self.settings.favorites.remove(&id){self.settings.favorites.insert(id);}self.settings.save();self.set_title_search_query(self.title_search_query.clone());}}
+                }
+            }
         }
         Ok(())
     }

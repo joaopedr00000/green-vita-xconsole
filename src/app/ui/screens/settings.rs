@@ -26,6 +26,9 @@ pub enum Command {
     ToggleLab(u8),
     CycleControl(usize),
     ResetControls,
+    SetCategory(u8),
+    SelectRow(usize),
+    Legacy,
 }
 
 #[derive(Clone)]
@@ -45,6 +48,7 @@ enum SettingsRow {
     Lab(u8),
     Control(usize),
     ResetControls,
+    Legacy,
     Back,
 }
 
@@ -91,6 +95,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
         rows.push(SettingsRow::CloudRegion);
     }
     rows.push(SettingsRow::StreamingProfile(app.settings.stream_profile));
+    rows.push(SettingsRow::Legacy);
     rows.push(SettingsRow::StreamDebug(
         app.settings.show_stream_debug_info,
     ));
@@ -101,356 +106,87 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     rows.extend((0..16).map(SettingsRow::Control));
     rows.push(SettingsRow::ResetControls);
     rows.push(SettingsRow::Back);
-    rows
+    rows.into_iter().filter(|row|matches!(row,SettingsRow::Back)||row_category(row)==app.settings_category).collect()
 }
+fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)|SettingsRow::Legacy=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
 
 /// Editable settings, persisted immediately on each change. Every interactive row is a
 /// `SelectableLabel` (`focus_row`) addressed by one flat index, so
 /// D-pad + Confirm can reach every row, not just touch.
-pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand>) {
-    let theme = Theme::dark();
-    let i18n = I18n::new(app.settings.locale);
-    let AppState::Settings {
-        title_id,
-        locale_expanded,
-        selected,
-        ..
-    } = &app.state
-    else {
-        return;
-    };
-    let title_id = title_id.clone();
-    let locale_expanded = *locale_expanded;
-    let selected_index = *selected;
-    let mut frame = egui::Frame::central_panel(&ctx.style());
-    frame.fill = theme.background;
-    egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-        show_header_row(ui, app, theme, &i18n, None);
-        ui.separator();
-        let locale = app.settings.locale;
-        let mut row_index = 0;
-
-        ui.visuals_mut().selection.bg_fill = theme.accent;
-        ui.visuals_mut().selection.stroke.color = egui::Color32::WHITE;
-
-        smooth_scroll_area(ui, "settings_scroll", |ui| {
-            ui.heading(egui::RichText::new(i18n.text("settings-locale")).color(theme.text_bright));
-            ui.vertical(|ui| {
-                let toggle_label = format!(
-                    "{}  {}",
-                    locale.label(),
-                    if locale_expanded { "v" } else { ">" }
-                );
-                if focus_row(ui, selected_index == row_index, toggle_label) {
-                    commands.push(Command::ToggleLocaleExpanded.into());
+pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
+    let theme=Theme::dark();let i18n=I18n::new(app.settings.locale);
+    let AppState::Settings{selected,..}=&app.state else{return;};
+    let pt=app.settings.locale.as_str().starts_with("pt");
+    let categories=if pt{["Geral","Vídeo e streaming","Áudio","Controles","Desempenho","Atualizações","Diagnósticos","Sobre"]}else{["General","Video and streaming","Audio","Controls","Performance","Updates","Diagnostics","About"]};
+    let mut frame=egui::Frame::central_panel(&ctx.style());frame.fill=egui::Color32::from_rgb(17,19,17);
+    egui::CentralPanel::default().frame(frame).show(ctx,|ui|{
+        show_header_row(ui,app,theme,&i18n,None);ui.separator();
+        ui.visuals_mut().selection.bg_fill=theme.accent;ui.visuals_mut().selection.stroke.color=egui::Color32::WHITE;
+        egui::TopBottomPanel::bottom("settings_footer").resizable(false).show_inside(ui,|ui|{
+            ui.horizontal(|ui|{ui.colored_label(egui::Color32::from_rgb(121,211,93),if pt{"X Selecionar"}else{"X Select"});ui.label(if pt{"O Voltar"}else{"O Back"});ui.label(if pt{"L/R Categorias"}else{"L/R Categories"});});
+        });
+        let width=(ui.available_width()*0.37).clamp(170.0,260.0);
+        egui::SidePanel::left("settings_categories").resizable(false).exact_width(width).frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(17,19,17)).inner_margin(6)).show_inside(ui,|ui|{
+            for (index,label) in categories.iter().enumerate(){
+                let active=app.settings_category as usize==index;
+                let button=egui::Button::new(egui::RichText::new(*label).size(17.0).color(egui::Color32::WHITE)).fill(if active{theme.accent}else{egui::Color32::from_rgb(32,36,32)});
+                if ui.add_sized(egui::vec2(ui.available_width(),35.0),button).clicked(){commands.push(Command::SetCategory(index as u8).into());}
+            }
+        });
+        ui.vertical(|ui|{
+            ui.heading(egui::RichText::new(categories[app.settings_category.min(7) as usize]).size(23.0).color(theme.text_bright));ui.add_space(5.0);
+            smooth_scroll_area(ui,"settings_category_rows",|ui|{
+                if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});}
+                if app.settings_category==4{ui.small(if pt{"Sincronização extrema: automática"}else{"Extreme synchronization: automatic"});}
+                if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automático"}else{"RAW gamepad: automatic"});}
+                if app.settings_category==5{
+                    ui.label(format!("{} {}",if pt{"Versão instalada:"}else{"Installed version:"},env!("CARGO_PKG_VERSION")));
+                    if let Some(version)=app.release_update.lock().ok().and_then(|v|v.clone()){let mut args=FluentArgs::new();args.set("version",arg_string(version));ui.colored_label(theme.accent,i18n.text_with("update-available",args));}
+                    ui.small(if pt{"Instalador interno em desenvolvimento; instalação manual pelo VitaShell nesta compilação de teste."}else{"Internal installer under development; install manually via VitaShell in this test build."});
                 }
-                row_index += 1;
-
-                if locale_expanded {
-                    for option in Locale::ALL.iter().copied() {
-                        let mut text = egui::RichText::new(option.label());
-                        if locale == option {
-                            text = text.color(theme.accent).strong();
-                        }
-                        if focus_row(ui, selected_index == row_index, text) {
-                            commands.push(Command::SetLocale(option).into());
-                        }
-                        row_index += 1;
+                if app.settings_category==7{ui.label(format!("GreenVita {}",env!("CARGO_PKG_VERSION")));ui.small("Day-OS/green-vita · joaopedr00000/green-vita-xconsole");}
+                for (index,row) in settings_rows(app).iter().enumerate(){
+                    let label=row_label(app,&i18n,row,pt);
+                    let active=*selected==index;
+                    let button=egui::Button::new(egui::RichText::new(label).size(16.0).color(if active{egui::Color32::WHITE}else{theme.text_bright})).fill(if active{theme.accent}else{egui::Color32::from_rgb(37,41,37)});
+                    let response=ui.add_sized(egui::vec2(ui.available_width(),34.0),button);
+                    if active{response.scroll_to_me(Some(egui::Align::Center));}
+                    if response.clicked(){commands.push(Command::SelectRow(index).into());}
+                    if matches!(row,SettingsRow::Legacy){
+                        ui.small(if pt{"Abre o cliente original 0.1.8 separado. Encerre o jogo antes; pode exigir novo login. Para retornar, abra GreenVita pelo LiveArea."}else{"Opens separate original 0.1.8 client. End the stream first; sign-in may be required. Reopen GreenVita from LiveArea to return."});
+                        if !app.legacy_status.is_empty(){ui.colored_label(theme.text_bright,&app.legacy_status);}
                     }
                 }
-
-                if let Some(title_id) = title_id.clone() {
-                    let swap_shoulders_and_triggers = app
-                        .settings
-                        .game_profile(&title_id)
-                        .is_some_and(|profile| profile.swap_shoulders_and_triggers);
-
-                    ui.add_space(14.0);
-                    ui.separator();
-                    ui.heading(
-                        egui::RichText::new(i18n.text("settings-game")).color(theme.text_bright),
-                    );
-                    ui.colored_label(theme.text_bright, app.service.title_name_or_id(&title_id));
-
-                    if checkbox_row(
-                        ui,
-                        selected_index == row_index,
-                        swap_shoulders_and_triggers,
-                        i18n.text("settings-swap-shoulders-triggers"),
-                    ) {
-                        commands.push(
-                            Command::SetSwapShouldersAndTriggers {
-                                title_id: title_id.clone(),
-                                enabled: !swap_shoulders_and_triggers,
-                            }
-                            .into(),
-                        );
-                    }
-                    row_index += 1;
-
-                    let rear_touch_enabled = app
-                        .settings
-                        .game_profile(&title_id)
-                        .is_none_or(|profile| profile.rear_touch_enabled);
-                    if checkbox_row(
-                        ui,
-                        selected_index == row_index,
-                        rear_touch_enabled,
-                        i18n.text("settings-rear-touch-enabled"),
-                    ) {
-                        commands.push(
-                            Command::SetRearTouchEnabled {
-                                title_id: title_id.clone(),
-                                enabled: !rear_touch_enabled,
-                            }
-                            .into(),
-                        );
-                    }
-                    row_index += 1;
-
-                    let front_touch_auxiliary_buttons = app
-                        .settings
-                        .game_profile(&title_id)
-                        .is_some_and(|profile| profile.front_touch_auxiliary_buttons);
-                    if checkbox_row(
-                        ui,
-                        selected_index == row_index,
-                        front_touch_auxiliary_buttons,
-                        i18n.text("settings-front-touch-auxiliary-buttons"),
-                    ) {
-                        commands.push(
-                            Command::SetFrontTouchAuxiliaryButtons {
-                                title_id:title_id.clone(),
-                                enabled: !front_touch_auxiliary_buttons,
-                            }
-                            .into(),
-                        );
-                    }
-                    row_index += 1;
-                    let front_sticks=app.settings.game_profile(&title_id).is_some_and(|p|p.front_touch_stick_clicks);
-                    if checkbox_row(ui,selected_index==row_index,front_sticks,i18n.text("settings-front-touch-stick-clicks")){
-                        commands.push(Command::SetFrontTouchStickClicks{title_id,enabled:!front_sticks}.into());
-                    }
-                    row_index+=1;
-                    if front_sticks{ui.small(i18n.text("settings-front-touch-stick-clicks-hint"));}
-                }
-
-                ui.add_space(14.0);
-                ui.separator();
-                ui.colored_label(
-                    theme.text,
-                    host_text(
-                        &i18n,
-                        "settings-cloud-host",
-                        &app.service.api.config.cloud.host,
-                    ),
-                );
-                ui.colored_label(
-                    theme.text,
-                    host_text(
-                        &i18n,
-                        "settings-home-host",
-                        &app.service.api.config.home.host,
-                    ),
-                );
-
-                ui.add_space(14.0);
-                ui.separator();
-                let regions = &app.service.api.config.cloud.regions;
-                if regions.len() > 1 {
-                    let current_host = app.settings.preferred_cloud_region.as_deref();
-                    let current = current_host.and_then(|host| regions.iter().find(|r| r.host == host));
-                    let label = current.map(|r| r.name.as_str())
-                        .unwrap_or_else(|| "Auto");
-                    let rtt = current_host.and_then(|host| app.region_ping_ms.lock().ok()
-                        .and_then(|map| map.get(host).copied()));
-                    let rtt_text = rtt.map(|ms| format!("  [HTTPS {ms} ms]"))
-                        .unwrap_or_default();
-                    ui.add_space(8.0);
-                    if focus_row(ui, selected_index == row_index,
-                        format!("{}: {}{} >", i18n.text("settings-cloud-region"), label, rtt_text)) {
-                        let next = match current_host {
-                            None => regions.first().map(|r| r.host.clone()),
-                            Some(host) => regions.iter().position(|r| r.host == host)
-                                .and_then(|index| regions.get(index + 1))
-                                .map(|r| r.host.clone()),
-                        };
-                        commands.push(Command::SetCloudRegion(next).into());
-                    }
-                    row_index += 1;
-                    ui.small(i18n.text("settings-cloud-region-hint"));
-                }
-                let current_profile = app.settings.stream_profile;
-                let profile_label = match current_profile {
-                    StreamProfile::LowLatency => i18n.text("settings-profile-low"),
-                    StreamProfile::Balanced => i18n.text("settings-profile-balanced"),
-                    StreamProfile::Quality => i18n.text("settings-profile-quality"),
-                };
-                if focus_row(ui, selected_index == row_index, format!("{}: {} >", i18n.text("settings-stream-profile"), profile_label)) {
-                    let next = match current_profile {
-                        StreamProfile::LowLatency => StreamProfile::Balanced,
-                        StreamProfile::Balanced => StreamProfile::Quality,
-                        StreamProfile::Quality => StreamProfile::LowLatency,
-                    };
-                    commands.push(Command::SetStreamProfile(next).into());
-                }
-                row_index += 1;
-                ui.add_space(6.0);
-                if checkbox_row(
-                    ui,
-                    selected_index == row_index,
-                    app.settings.show_stream_debug_info,
-                    i18n.text("settings-stream-debug-info"),
-                ) {
-                    commands.push(
-                        Command::SetShowStreamDebugInfo(!app.settings.show_stream_debug_info)
-                            .into(),
-                    );
-                }
-                row_index += 1;
-
-                ui.separator();
-                let pt = app.settings.locale.as_str().starts_with("pt");
-                let pages=if pt {["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};
-                if focus_row(ui,selected_index==row_index,format!("{}: {} >",if pt{"Painel de diagnóstico"}else{"Diagnostic panel"},pages[app.settings.hud_page.min(5) as usize])){commands.push(Command::CycleHudPage.into());}
-                row_index+=1;
-                if focus_row(ui,selected_index==row_index,format!("{}: {}% >",if pt{"Opacidade do painel"}else{"Panel opacity"},app.settings.hud_opacity.clamp(40,100))){commands.push(Command::CycleHudOpacity.into());}
-                row_index+=1;
-                ui.small(if pt{"Recuperação adaptativa da fila de vídeo: automática."}else{"Adaptive video queue recovery: automatic."});
-                ui.separator();
-                ui.heading(if pt{"Desempenho e áudio"}else{"Performance and audio"});
-                ui.small(if pt{"Vídeo 720p, cadência adaptativa automática."}else{"720p video, automatic adaptive cadence."});
-                if checkbox_row(ui,selected_index==row_index,app.settings.lab_performance_clocks,if pt{"Frequências de desempenho".into()}else{"Performance clocks".into()}){commands.push(Command::ToggleLab(1).into());}row_index+=1;
-                if focus_row(ui,selected_index==row_index,format!("{}: {}% >",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150))){commands.push(Command::ToggleLab(2).into());}row_index+=1;
-                ui.separator();
-                ui.heading(if pt { "Mapeamento dos controles" } else { "Controller mapping" });
-                ui.small(if pt{"Gamepad RAW: automático no Vita; SDL2 para compatibilidade."}else{"RAW gamepad: automatic on Vita; SDL2 compatibility fallback."});
-                if focus_row(ui, selected_index == row_index, format!("{}: {}% >", if pt { "Zona morta (nativa)" } else { "Native stick deadzone" },app.settings.native_deadzone_percent)) {
-                    commands.push(Command::CycleNativeDeadzone.into());
-                }
-                row_index += 1;
-                let labels = crate::streaming::input::CONTROL_LABELS;
-                for index in 0..16 {
-                    let target = labels.get(app.settings.control_map[index] as usize).unwrap_or(&"Disabled");
-                    if focus_row(ui, selected_index == row_index, format!("{} → {} >", labels[index], target)) {
-                        commands.push(Command::CycleControl(index).into());
-                    }
-                    row_index += 1;
-                }
-                if focus_row(ui, selected_index == row_index, if pt { "Restaurar controles padrão" } else { "Restore default controls" }) {
-                    commands.push(Command::ResetControls.into());
-                }
-                row_index += 1;
-                ui.add_space(8.0);
-                ui.small(i18n.text("settings-wifi-turbo-hint"));
-                if let Some(version) = app.release_update.lock().ok().and_then(|v| v.clone()) {
-                    let mut args = FluentArgs::new();
-                    args.set("version", arg_string(version));
-                    ui.colored_label(theme.accent, i18n.text_with("update-available", args));
-                }
-
-                ui.add_space(14.0);
-                ui.separator();
-                if focus_row(ui, selected_index == row_index, i18n.text("action-back")) {
-                    commands.push(InputCommand::Back.into());
-                }
+                if app.settings_category==0{ui.small(host_text(&i18n,"settings-cloud-host",&app.service.api.config.cloud.host));ui.small(host_text(&i18n,"settings-home-host",&app.service.api.config.home.host));}
+                if app.settings_category==6{ui.small(i18n.text("settings-wifi-turbo-hint"));}
             });
         });
     });
 }
-
-fn focus_row(ui: &mut egui::Ui, selected: bool, text: impl Into<egui::WidgetText>) -> bool {
-    ui.add_sized(
-        egui::vec2(ui.available_width(), 28.0),
-        egui::SelectableLabel::new(selected, text),
-    )
-    .clicked()
-}
-
-/// A full-width focusable row with a drawn checkbox and its label side by side.
-fn checkbox_row(ui: &mut egui::Ui, selected: bool, checked: bool, label: String) -> bool {
-    const ROW_HEIGHT: f32 = 32.0;
-    const BOX_SIZE: f32 = 18.0;
-
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ROW_HEIGHT),
-        egui::Sense::click(),
-    );
-
-    if ui.is_rect_visible(rect) {
-        let selection = ui.visuals().selection;
-        let row_fill = if selected {
-            selection.bg_fill
-        } else if response.hovered() {
-            ui.visuals().widgets.hovered.bg_fill
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        ui.painter().rect_filled(rect, 4.0, row_fill);
-
-        let box_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 8.0 + BOX_SIZE / 2.0, rect.center().y),
-            egui::vec2(BOX_SIZE, BOX_SIZE),
-        );
-        let accent = selection.bg_fill;
-        let box_fill = if checked {
-            if selected {
-                egui::Color32::WHITE
-            } else {
-                accent
-            }
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        let outline = if selected {
-            egui::Color32::WHITE
-        } else {
-            ui.visuals().widgets.inactive.fg_stroke.color
-        };
-        ui.painter().rect_filled(box_rect, 3.0, box_fill);
-        ui.painter().rect_stroke(
-            box_rect,
-            3.0,
-            egui::Stroke::new(1.5, outline),
-            egui::StrokeKind::Inside,
-        );
-
-        if checked {
-            let check_color = if selected {
-                accent
-            } else {
-                egui::Color32::WHITE
-            };
-            let check_stroke = egui::Stroke::new(2.5, check_color);
-            let first = egui::pos2(box_rect.left() + 3.5, box_rect.center().y);
-            let middle = egui::pos2(box_rect.left() + 7.5, box_rect.bottom() - 4.0);
-            let last = egui::pos2(box_rect.right() - 3.0, box_rect.top() + 4.0);
-            ui.painter().line_segment([first, middle], check_stroke);
-            ui.painter().line_segment([middle, last], check_stroke);
-        }
-
-        let text_color = if selected {
-            egui::Color32::WHITE
-        } else {
-            ui.visuals().text_color()
-        };
-        ui.painter().text(
-            egui::pos2(box_rect.right() + 10.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(16.0),
-            text_color,
-        );
+fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
+    let state=|v:bool|if pt{if v{"Ativado"}else{"Desativado"}}else{if v{"On"}else{"Off"}};
+    match row{
+        SettingsRow::LocaleToggle=>format!("{}: {} ›",i18n.text("settings-locale"),app.settings.locale.label()),
+        SettingsRow::LocaleOption(l)=>format!("{} {}",if *l==app.settings.locale{"✓"}else{""},l.label()),
+        SettingsRow::GameSwap{enabled,..}=>format!("{}: {}",i18n.text("settings-swap-shoulders-triggers"),state(*enabled)),
+        SettingsRow::GameRearTouch{enabled,..}=>format!("{}: {}",i18n.text("settings-rear-touch-enabled"),state(*enabled)),
+        SettingsRow::GameFrontTouchAuxiliary{enabled,..}=>format!("{}: {}",i18n.text("settings-front-touch-auxiliary-buttons"),state(*enabled)),
+        SettingsRow::GameFrontTouchStickClicks{enabled,..}=>format!("{}: {}",i18n.text("settings-front-touch-stick-clicks"),state(*enabled)),
+        SettingsRow::CloudRegion=>{let host=app.settings.preferred_cloud_region.as_deref();let name=host.and_then(|h|app.service.api.config.cloud.regions.iter().find(|r|r.host==h)).map(|r|r.name.as_str()).unwrap_or("Auto");format!("{}: {name} ›",i18n.text("settings-cloud-region"))},
+        SettingsRow::StreamingProfile(p)=>format!("{}: {} ›",i18n.text("settings-stream-profile"),i18n.text(match p{StreamProfile::LowLatency=>"settings-profile-low",StreamProfile::Balanced=>"settings-profile-balanced",StreamProfile::Quality=>"settings-profile-quality"})),
+        SettingsRow::Legacy=>if app.legacy_confirm{if pt{"Confirmar abertura do GreenVita original"}else{"Confirm launch of original GreenVita"}}else{if pt{"Usar versão antiga do streaming"}else{"Use old streaming version"}}.into(),
+        SettingsRow::StreamDebug(v)=>format!("{}: {}",i18n.text("settings-stream-debug-info"),state(*v)),
+        SettingsRow::HudPage=>{let pages=if pt{["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};format!("{}: {} ›",if pt{"Painel"}else{"Panel"},pages[app.settings.hud_page.min(5) as usize])},
+        SettingsRow::HudOpacity=>format!("{}: {}% ›",if pt{"Opacidade"}else{"Opacity"},app.settings.hud_opacity),
+        SettingsRow::Lab(1)=>format!("{}: {}",if pt{"Frequências de desempenho"}else{"Performance clocks"},state(app.settings.lab_performance_clocks)),
+        SettingsRow::Lab(_)=>format!("{}: {}% ›",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150)),
+        SettingsRow::NativeDeadzone=>format!("{}: {}% ›",if pt{"Zona morta"}else{"Deadzone"},app.settings.native_deadzone_percent),
+        SettingsRow::Control(i)=>{let labels=crate::streaming::input::CONTROL_LABELS;format!("{} → {} ›",labels[*i],labels.get(app.settings.control_map[*i] as usize).unwrap_or(&"Disabled"))},
+        SettingsRow::ResetControls=>if pt{"Restaurar controles padrão"}else{"Restore default controls"}.into(),
+        SettingsRow::Back=>i18n.text("action-back"),
     }
-
-    response.clicked()
 }
-
-fn host_text(i18n: &I18n, id: &'static str, host: &str) -> String {
-    let mut args = FluentArgs::new();
-    args.set("host", arg_string(host));
-    i18n.text_with(id, args)
-}
+fn host_text(i18n:&I18n,id:&'static str,host:&str)->String{let mut args=FluentArgs::new();args.set("host",arg_string(host));i18n.text_with(id,args)}
 
 impl App {
     pub(crate) fn handle_settings_input(&mut self, command: InputCommand) -> Result<()> {
@@ -466,7 +202,7 @@ impl App {
                     *selected = move_next(*selected, rows.len());
                 }
             }
-            InputCommand::MoveLeft | InputCommand::MoveRight => {}
+            InputCommand::MoveLeft | InputCommand::MoveRight => {let next=if command==InputCommand::MoveLeft{(self.settings_category+7)%8}else{(self.settings_category+1)%8};self.handle_settings_command(Command::SetCategory(next))?;}
             InputCommand::Confirm => self.confirm_settings_row(&rows)?,
             InputCommand::Back => self.leave_settings(),
         }
@@ -539,6 +275,7 @@ impl App {
             SettingsRow::NativeDeadzone => return self.handle_settings_command(Command::CycleNativeDeadzone),
             SettingsRow::Control(index) => return self.handle_settings_command(Command::CycleControl(*index)),
             SettingsRow::ResetControls => return self.handle_settings_command(Command::ResetControls),
+            SettingsRow::Legacy => return self.handle_settings_command(Command::Legacy),
             SettingsRow::Back => {}
         }
 
@@ -557,6 +294,9 @@ impl App {
 
     pub(crate) fn handle_settings_command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::SetCategory(category)=>{self.settings_category=category.min(7);self.legacy_confirm=false;self.legacy_status.clear();if let AppState::Settings{selected,..}=&mut self.state{*selected=0;}}
+            Command::SelectRow(index)=>{if let AppState::Settings{selected,..}=&mut self.state{*selected=index;}let rows=settings_rows(self);return self.confirm_settings_row(&rows);}
+            Command::Legacy=>{let pt=self.settings.locale.as_str().starts_with("pt");if !matches!(&self.state,AppState::Settings{return_to,..} if matches!(return_to.as_ref(),AppState::TitleList{..}|AppState::ModeSelect{..}|AppState::ConsoleList{..})){self.legacy_status=if pt{"Encerre a sessão antes de trocar de cliente."}else{"End the session before switching clients."}.into();self.legacy_confirm=false;}else if !self.legacy_confirm{self.legacy_confirm=true;}else{self.legacy_confirm=false;self.legacy_status=match crate::legacy::launch(){Ok(())=>if pt{"Abrindo cliente original..."}else{"Opening original client..."}.into(),Err(e)=>e};}}
             Command::ToggleLocaleExpanded => {
                 let expanded = matches!(
                     &self.state,

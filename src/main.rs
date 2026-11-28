@@ -14,6 +14,7 @@ mod settings;
 mod shell;
 mod streaming;
 mod updates;
+mod legacy;
 
 use api_xbox::api::{
     ApiClient, ApiClientConfig, Console, ConsolesResponse, StreamKind, WaitTimeResponse,

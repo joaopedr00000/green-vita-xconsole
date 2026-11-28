@@ -154,6 +154,7 @@ pub struct Settings {
     /// Only a host returned in the signed-in account's regional allowlist is accepted.
     pub preferred_cloud_region: Option<String>,
     pub game_profiles: HashMap<String, GameProfile>,
+    pub favorites: std::collections::BTreeSet<String>,
     pub control_map: [u8; 16],
     pub native_deadzone_percent: u8,
     pub lab_performance_clocks:bool,
@@ -192,6 +193,7 @@ impl Default for Settings {
             stream_profile: StreamProfile::Quality,
             preferred_cloud_region: None,
             game_profiles: HashMap::new(),
+            favorites: Default::default(),
             control_map: crate::streaming::input::default_control_map(),
             native_deadzone_percent: 0,
             lab_performance_clocks:false,lab_audio_gain_percent:100,

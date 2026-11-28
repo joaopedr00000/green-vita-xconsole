@@ -1,0 +1,68 @@
+name: GreenVita 0.3.6 B1 integration preview
+on:
+  push:
+    branches: [vita-v0.3.6-beta]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build fork preview
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "361"
+        run: cargo vita build vpk --release
+      - name: Upload fork preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-0.3.6-B1-preview
+          path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          if-no-files-found: error
+  original:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Day-OS/green-vita
+          ref: ae2625d295b4fba005a769b1309fd70dcd6cb63f
+          submodules: recursive
+      - name: Isolate package and storage only
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = ae2625d295b4fba005a769b1309fd70dcd6cb63f
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("Cargo.toml")
+          s=p.read_text()
+          assert 'title_id = "GREENVITA"' in s
+          p.write_text(s.replace('title_id = "GREENVITA"', 'title_id = "GVLEGACY1"').replace('title_name = "GreenVita"', 'title_name = "GreenVita Original"'))
+          for p in Path("src").rglob("*.rs"):
+              s=p.read_text()
+              n=s.replace("ux0:data/xcloud-rust","ux0:data/gv-original").replace("ux0:/data/xcloud-rust","ux0:/data/gv-original")
+              if n!=s:p.write_text(n)
+          PY
+          git diff --stat
+          git diff --check
+          git diff > original-isolation.patch
+      - name: Build original comparison client
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+        run: |
+          cargo vita build vpk --release
+          cp target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk GreenVita-Original-0.1.8.vpk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-Original-0.1.8
+          path: |
+            GreenVita-Original-0.1.8.vpk
+            original-isolation.patch
+          if-no-files-found: error
