@@ -1,11 +1,11 @@
 //! Lossless Annex-B AU transformations. No SPS/PPS/slice rewriting.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(super) enum Aud{Original,Insert,Remove}
+pub(crate) enum Aud{Original,Insert,Remove}
 impl Aud{pub fn label(self)->&'static str{match self{Self::Original=>"ORIGINAL",Self::Insert=>"INSERT_AUD",Self::Remove=>"REMOVE_AUD"}}}
 fn start(d:&[u8],from:usize)->Option<(usize,usize)>{
     for i in from..d.len(){if d[i..].starts_with(&[0,0,0,1]){return Some((i,i+4));}if d[i..].starts_with(&[0,0,1]){return Some((i,i+3));}}None
 }
-pub(super) fn transform(source:&[u8],aud:Aud)->Result<Vec<u8>,&'static str>{
+pub(crate) fn transform(source:&[u8],aud:Aud)->Result<Vec<u8>,&'static str>{
     if source.is_empty(){return Err("empty AU");}
     if aud==Aud::Original{return Ok(source.to_vec());}
     let Some((0,mut nal))=start(source,0)else{return Err("missing Annex B prefix");};
@@ -23,7 +23,7 @@ pub(super) fn transform(source:&[u8],aud:Aud)->Result<Vec<u8>,&'static str>{
     }
     if out.is_empty(){return Err("AU without payload");}Ok(out)
 }
-pub(super) fn pad(data:&mut Vec<u8>,padding:usize)->Result<u32,&'static str>{
+pub(crate) fn pad(data:&mut Vec<u8>,padding:usize)->Result<u32,&'static str>{
     let n=data.len();
     if !matches!(padding,64|128|256)||n==0||n>u32::MAX as usize-padding{return Err("invalid padding or size");}
     data.try_reserve(padding).map_err(|_|"padding allocation")?;
