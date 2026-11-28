@@ -162,3 +162,48 @@ impl PaceStats{
     }
     #[test]fn telemetry(){let mut p=PaceStats::default();p.record(0,16_667,0);p.record(15_000,16_667,9_000);p.record(4_000,16_667,0);assert_eq!(p.intervals,2);assert_eq!(p.short,1);assert_eq!(p.min_gap,4_000);assert_eq!(p.waited,1);}
 }
+
+// Keep the proven B4 steady-state floor. During the first 16 submissions
+// use nominal spacing. The first IDR may cost ~18 ms; give its successor
+// at least 20 ms at 60 fps. Bounded warmup, no permanent extra playout delay.
+pub(crate) fn startup_floor_us(period:u64,submitted:u64)->u64{
+    let nominal=period.clamp(16_667,33_333);
+    match submitted{1=>nominal.max(20_000),2..=15=>nominal,_=>feed_floor_us(period)}
+}
+/// Distinguish isolated 30-fps-looking RTP gaps from a sustained slowdown.
+/// Speed up immediately; two consecutive valid slow intervals are needed to
+/// change the pacing floor. The independent 8-interval HUD cadence is unchanged.
+#[derive(Default)]
+pub(crate) struct FeedCadence{period:u64,slow_run:u8}
+impl FeedCadence{
+    pub fn observe(&mut self,raw:Option<u64>)->(u64,bool){
+        let old=self.period;
+        match raw{
+            Some(13_000..=20_000)=>{self.period=16_667;self.slow_run=0;}
+            Some(27_000..=40_000)=>{self.slow_run=self.slow_run.saturating_add(1);if self.slow_run>=2{self.period=33_333;}}
+            _=>{self.slow_run=0;}
+        }
+        if self.period==0{self.period=16_667;}
+        (self.period,old!=self.period)
+    }
+}
+#[cfg(test)]mod b5_tests{
+    use super::*;
+    #[test]fn startup_only_has_extra_spacing(){
+        assert_eq!(startup_floor_us(16_667,1),20_000);
+        assert_eq!(startup_floor_us(16_667,2),16_667);
+        assert_eq!(startup_floor_us(16_667,15),16_667);
+        assert_eq!(startup_floor_us(16_667,16),15_000);
+        assert_eq!(startup_floor_us(33_333,1),33_333);
+        assert_eq!(startup_floor_us(33_333,16),29_999);
+    }
+    #[test]fn feed_switch_filters_single_gap(){
+        let mut c=FeedCadence::default();
+        assert_eq!(c.observe(None),(16_667,true));
+        assert_eq!(c.observe(Some(33_333)),(16_667,false));
+        assert_eq!(c.observe(Some(16_667)),(16_667,false));
+        assert_eq!(c.observe(Some(33_333)),(16_667,false));
+        assert_eq!(c.observe(Some(33_333)),(33_333,true));
+        assert_eq!(c.observe(Some(16_667)),(16_667,true));
+    }
+}

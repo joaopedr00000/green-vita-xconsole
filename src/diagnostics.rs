@@ -116,8 +116,33 @@ pub(crate) fn initialize() {
             let mut initialized=false;
             let mut cleanup_done=false;
             let mut file: Option<std::fs::File> = None;
+            // Separate bounded trace, unaffected by the 512-record connection log rotation.
+            let trace_path=format!("{DIR}/decoder-startup-b{}.txt",crate::experimental::build_id());
+            let trace_previous=format!("{trace_path}.previous");
+            let mut trace_file=None;
+            let mut trace_count=0usize;
+            let mut trace_initialized=false;
             while let Ok(first) = rx.recv() {
                 for record in std::iter::once(first).chain(rx.try_iter().take(QUEUE_CAPACITY)) {
+                    if record.starts_with("decoder_trace: ") {
+                        if trace_count<4096{
+                            if trace_file.is_none()&&!trace_initialized{
+                                if std::path::Path::new(&trace_path).is_file(){
+                                    let _=std::fs::remove_file(&trace_previous);
+                                    let _=std::fs::rename(&trace_path,&trace_previous);
+                                }
+                                if !std::path::Path::new(&trace_path).exists(){
+                                    if let Ok(mut t)=std::fs::File::create(&trace_path){
+                                        if writeln!(t,"GreenVita {} | build {} | UTC epoch {} | bounded decoder trace",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),epoch).is_ok(){trace_file=Some(t);trace_initialized=true;}
+                                    }
+                                }
+                            }
+                            if let Some(t)=trace_file.as_mut(){
+                                if writeln!(t,"+{}ms dropped={} {}",started.elapsed().as_millis(),DROPPED.load(Ordering::Relaxed),record).is_ok(){trace_count+=1;}else{trace_file=None;DROPPED.fetch_add(1,Ordering::Relaxed);}
+                            }
+                        }
+                        continue;
+                    }
                     if segment_count >= MAX_EVENTS {
                         file.take();
                         let _=std::fs::remove_file(&previous);
@@ -146,6 +171,7 @@ pub(crate) fn initialize() {
                         }else{file=None;LOG_STATUS.store(2,Ordering::Relaxed);DROPPED.fetch_add(1,Ordering::Relaxed);}
                     }else{LOG_STATUS.store(2,Ordering::Relaxed);DROPPED.fetch_add(1,Ordering::Relaxed);}
                 }
+                if let Some(t)=trace_file.as_mut(){if t.flush().is_err(){trace_file=None;DROPPED.fetch_add(1,Ordering::Relaxed);}}
                 if let Some(out)=file.as_mut(){
                     if out.flush().is_ok(){
                         LOG_STATUS.store(1,Ordering::Relaxed);
@@ -243,3 +269,11 @@ pub(crate) fn decoder_clocks(c:[i32;4]){write_record("decoder_clocks",&format!("
 pub(crate) fn decoder_calls_by_result(s:&crate::streaming::video::timing::CallStats){let a=&s.picture;let b=&s.empty;write_record("decoder_call_classes",&format!("picture_n={} picture_avg_us={} picture_max_us={} picture_over_16ms={} empty_n={} empty_avg_us={} empty_max_us={} empty_over_16ms={}",a.n,a.avg(),a.max,a.slow,b.n,b.avg(),b.max,b.slow));}
 
 pub(crate) fn decoder_pacing_window(s:&crate::streaming::video::timing::PaceStats,period:u64){write_record("decoder_pacing",&format!("feed_period_us={period} floor_us={} intervals={} min_gap_us={} avg_gap_us={} short_gaps={} paced_calls={} wait_avg_us={} wait_max_us={}",crate::streaming::video::timing::feed_floor_us(period),s.intervals,s.min_gap,s.gap_sum/s.intervals.max(1),s.short,s.waited,s.wait_sum/s.waited.max(1),s.wait_max));}
+
+static TRACE_ID:AtomicU64=AtomicU64::new(0);
+pub(crate) fn decoder_trace_begin()->u64{let id=TRACE_ID.fetch_add(1,Ordering::Relaxed)+1;write_record("decoder_trace",&format!("instance={id} BEGIN"));id}
+pub(crate) fn decoder_trace_feed(period:u64,raw:u64){write_record("decoder_trace",&format!("FEED_CHANGE period_us={period} raw_rtp_interval_us={raw}"));}
+pub(crate) fn decoder_trace_event(id:u64,au:u64,event:&'static str,gap:u64){write_record("decoder_trace",&format!("instance={id} au={au} {event} gap_us={gap}"));}
+pub(crate) fn decoder_trace_au(id:u64,au:u64,pts:u64,returned:Option<u64>,ordinal:Option<u64>,pending:usize,gap:u64,call:u64,period:u64,floor:u64,wait:u64,queue:u64,mask:u32,bytes:usize){
+    write_record("decoder_trace",&format!("instance={id} au={au} pts={pts} returned_pts={returned:?} output_au={ordinal:?} lag={:?} pending={pending} gap_us={gap} call_us={call} feed_period_us={period} floor_us={floor} paced_wait_us={wait} queue_us={queue} nal_mask=0x{mask:08x} bytes={bytes}",ordinal.map(|o|au.saturating_sub(o))));
+}

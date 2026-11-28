@@ -79,6 +79,7 @@ pub(super) struct VideoRtp {
     source_frame_duration_us: Option<u64>,
     damage_score: u8,
     cadence:crate::streaming::video::timing::Cadence,
+    feed_cadence:crate::streaming::video::timing::FeedCadence,
     needs_clean_idr:bool, startup_skipped:u64,
     accepted_size:Option<(u32,u32)>,
     queue_recovery:crate::streaming::video::timing::QueueRecovery,
@@ -183,7 +184,7 @@ impl VideoRtp {
             last_frame_timestamp: None,
             source_frame_duration_us: None,
             damage_score: 0,
-            cadence:Default::default(),needs_clean_idr:true,startup_skipped:0,accepted_size:None,
+            cadence:Default::default(),feed_cadence:Default::default(),needs_clean_idr:true,startup_skipped:0,accepted_size:None,
             queue_recovery:Default::default(),last_overflow_log:None,overflow_count:0,
             stream_too_large: false,
             waiting_for_keyframe: false,
@@ -388,7 +389,8 @@ impl VideoRtp {
             return stats;
         }
         let period=self.cadence.period(self.source_frame_duration_us);
-        let feed_period_us=crate::streaming::video::timing::feed_period_us(period,stats.source_frame_duration_us);
+        let (feed_period_us,changed)=self.feed_cadence.observe(stats.source_frame_duration_us);
+        if changed{crate::diagnostics::decoder_trace_feed(feed_period_us,stats.source_frame_duration_us.unwrap_or(0));}
         if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
             // A saturated queue is not an AVCDEC error. Keep accepted AUs in order,
             // wait for IDR after a lost reference, and never increment generation here.
