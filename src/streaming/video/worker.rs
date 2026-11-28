@@ -16,6 +16,7 @@ struct QueuedAccessUnit {
     data: Vec<u8>,
     queued_at: Instant,
     source_duration_us:Option<u64>,
+    feed_period_us:u64,
     clean_idr:bool,
     rtp_timestamp:u32,nal_mask:u32,
     encoded_size:Option<(u32,u32)>,
@@ -85,7 +86,7 @@ impl VideoDecodeWorker {
         })
     }
 
-    pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>) -> bool {
+    pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>,feed_period_us:u64) -> bool {
         let generation=self.generation.load(Ordering::Acquire);
         let primed=self.primed_generation.load(Ordering::Acquire)==generation;
         let pending_limit=super::timing::queue_limit(source_frame_duration_us,primed,clean_idr);
@@ -98,6 +99,7 @@ impl VideoDecodeWorker {
             data,
             queued_at: Instant::now(),
             source_duration_us:source_frame_duration_us,
+            feed_period_us,
             clean_idr,rtp_timestamp,nal_mask,encoded_size,
             generation,
         };
@@ -162,7 +164,7 @@ fn run_decode_loop(
     direct_output: Arc<DirectVideoOutput>,
 ) {
     let mut decoder = Some(initial_decoder);
-    let mut active_config=config;
+
 
     loop {
         select_biased! {
@@ -178,7 +180,7 @@ fn run_decode_loop(
                 metrics::QUEUE_DEPTH.store(access_units.len() as u64,Ordering::Relaxed);
                 decode_queued_access_unit(
                     &mut decoder,
-                    &mut active_config,
+                    config,
                     &generation,
                     &primed_generation,
                     &latest_result,
@@ -194,7 +196,7 @@ fn run_decode_loop(
 
 fn decode_queued_access_unit(
     decoder: &mut Option<HwVideoDecoder>,
-    config: &mut DecoderConfig,
+    config: DecoderConfig,
     generation: &AtomicU64,
     primed_generation:&AtomicU64,
     latest_result: &Mutex<Option<DecodeResult>>,
@@ -207,6 +209,13 @@ fn decode_queued_access_unit(
         return;
     }
 
+    // Wait before reserving a renderer texture, never while holding its lock.
+    // Recheck generation after sleeping so reset/stop does not submit stale AUs.
+    let pace_started=Instant::now();
+    let wait=decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us));
+    if wait>0{std::thread::sleep(std::time::Duration::from_micros(wait));}
+    let paced_wait_us=if wait>0{pace_started.elapsed().as_micros() as u64}else{0};
+    if access_unit.generation!=generation.load(Ordering::Acquire){return;}
     let dequeued_at=Instant::now();
     let texture_started_at=Instant::now();
     let wait_ms=crate::streaming::policy::experimental_texture_wait_ms(crate::settings::latency_mode(),dequeued_at.saturating_duration_since(access_unit.queued_at).as_micros() as u64,remaining,access_unit.source_duration_us);
@@ -218,20 +227,6 @@ fn decode_queued_access_unit(
     };
     let texture_acquired_at=Instant::now();
     if access_unit.generation != generation.load(Ordering::Acquire) {return;}
-    // Only change dimensions at a self-contained IDR. Keep maximum 720p
-    // configuration for any other accepted size; do not repeat failed native
-    // attempts at every keyframe.
-    if access_unit.clean_idr {
-        if let Some((w,h))=access_unit.encoded_size {
-            let desired=if (w,h)==(super::REQUEST_WIDTH,super::REQUEST_HEIGHT){(w,h)}else{(super::STREAM_WIDTH,super::STREAM_HEIGHT)};
-            if (config.decode_width,config.decode_height)!=desired {
-                *decoder=None;
-                config.decode_width=desired.0;config.decode_height=desired.1;
-                primed_generation.store(u64::MAX,Ordering::Release);
-                crate::diagnostics::step("decoder_resolution","CLEAN_IDR_SIZE_CHANGE");
-            }
-        }
-    }
     // Only recreate for real resync, not for speculative latency recovery.
     if access_unit.clean_idr &&
         decoder.as_ref().is_some_and(|d|d.generation_changed(access_unit.generation)){
@@ -240,12 +235,7 @@ fn decode_queued_access_unit(
     }
     if decoder.is_none() {
         if !access_unit.clean_idr {return;}
-        let result=HwVideoDecoder::new(*config).or_else(|e|{
-            if (config.decode_width,config.decode_height)==(super::STREAM_WIDTH,super::STREAM_HEIGHT){return Err(e);}
-            crate::diagnostics::step("decoder_resolution","NATIVE_INIT_FAILED_720P_FALLBACK");
-            HwVideoDecoder::new(DecoderConfig{decode_width:super::STREAM_WIDTH,decode_height:super::STREAM_HEIGHT,..*config})
-        });
-        match result {
+        match HwVideoDecoder::new(config) {
             Ok(new_decoder) => *decoder = Some(new_decoder),
             Err(error) => {
                 publish_result(
@@ -261,7 +251,7 @@ fn decode_queued_access_unit(
     // Measure the hardware call and contain an unexpected decoder panic inside its worker.
     let stages=crate::streaming::hud::DecodeStages {queue_us:dequeued_at.saturating_duration_since(access_unit.queued_at).as_micros() as u64,texture_us:texture_acquired_at.saturating_duration_since(texture_started_at).as_micros() as u64,decode_us:0,..Default::default()};
     let timing=FrameTiming{enqueued:access_unit.queued_at,stages,generation:access_unit.generation};
-    let decode_result=catch_unwind(AssertUnwindSafe(||decoder.as_mut().expect("decoder recreated above").decode(&mut access_unit.data,direct_target.target(),timing,access_unit.rtp_timestamp,access_unit.source_duration_us,access_unit.nal_mask)));
+    let decode_result=catch_unwind(AssertUnwindSafe(||decoder.as_mut().expect("decoder recreated above").decode(&mut access_unit.data,direct_target.target(),timing,access_unit.rtp_timestamp,access_unit.source_duration_us,access_unit.nal_mask,access_unit.feed_period_us,paced_wait_us)));
     let decode_finished_at=Instant::now();
     if access_unit.generation != generation.load(Ordering::Acquire) {
         return;

@@ -91,7 +91,7 @@ impl PublicDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         release_reserved_decoder_cdram();
         let mut last=None;
-        for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,true),(AVCDEC_NUM_REF_FRAMES,false),(1,true),(1,false)]{
+        for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,true),(AVCDEC_NUM_REF_FRAMES,false)]{
             match Self::try_new(config,refs,phy){
                 Ok(d)=>return Ok(d),
                 Err(e)=>{
@@ -101,7 +101,7 @@ impl PublicDecoder {
                 }
             }
         }
-        Err(last.expect("four attempts"))
+        Err(last.expect("two attempts"))
     }
     fn try_new(config: DecoderConfig,refs:u32,phy:bool) -> Result<Self> {
         unsafe {
@@ -271,6 +271,7 @@ pub struct HwVideoDecoder {
     backend: PublicDecoder,
     decode_size:(u32,u32),
     calls_by_result:super::timing::CallStats,
+    pacing:super::timing::PaceStats,
     pending: Pending<(FrameTiming,Instant,u64)>,
     clock:PtsClock,period_us:u64,over_budget:u64,last_submit:Option<Instant>,empty_vcl:u64,empty_other:u64,
     seq:u64, outputs:u64, empty:u64, no_output:u32, peak_no_output:u32, peak_pending:usize,
@@ -282,20 +283,24 @@ impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
         crate::diagnostics::step("lab_decoder","PUBLIC");
-        Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
+        Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
             ever_output:false})
     }
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
+    pub(super) fn feed_wait_us(&self,period:u64)->u64{
+        self.last_submit.map_or(0,|at|super::timing::feed_delay_us(period,at.elapsed().as_micros() as u64))
+    }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
-    pub fn decode(&mut self,data:&mut Vec<u8>,target:VideoTextureTarget,mut timing:FrameTiming,rtp_timestamp:u32,period:Option<u64>,nal_mask:u32)->Result<Option<FrameTiming>>{
+    pub fn decode(&mut self,data:&mut Vec<u8>,target:VideoTextureTarget,mut timing:FrameTiming,rtp_timestamp:u32,period:Option<u64>,nal_mask:u32,feed_period_us:u64,paced_wait_us:u64)->Result<Option<FrameTiming>>{
         self.last_generation=Some(timing.generation);
         self.seq=self.seq.saturating_add(1);
         let pts=self.clock.next(rtp_timestamp,period);
         self.period_us=period.unwrap_or(0);
         let started=Instant::now();
         let gap_us=self.last_submit.replace(started).map_or(0,|v|started.saturating_duration_since(v).as_micros() as u64);
+        self.pacing.record(gap_us,feed_period_us,paced_wait_us);
         let bytes=data.len();
         let returned=self.backend.decode(data,target,pts)?;
         let call_us=started.elapsed().as_micros() as u64;
@@ -351,6 +356,8 @@ impl HwVideoDecoder {
             crate::diagnostics::decoder_buffer_info(self.outputs,self.empty,self.peak_no_output,self.pending.len(),self.peak_pending,self.call_total_us/calls.max(1),self.call_max_us,lag_x100,self.frame_lag_max);
             crate::diagnostics::decoder_cadence_window(self.period_us,self.over_budget,self.matched,self.empty_vcl,self.empty_other);
             crate::diagnostics::decoder_calls_by_result(&self.calls_by_result);
+            crate::diagnostics::decoder_pacing_window(&self.pacing,feed_period_us);
+            self.pacing=Default::default();
             self.calls_by_result=Default::default();
             self.over_budget=0;self.empty_vcl=0;self.empty_other=0;
             self.last_report=Instant::now();self.outputs=0;self.empty=0;self.peak_no_output=self.no_output;

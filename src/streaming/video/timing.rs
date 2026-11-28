@@ -64,7 +64,8 @@ impl Cadence{
 pub(crate) fn queue_limit(period:Option<u64>,primed:bool,clean_idr:bool)->usize{
     if !primed || clean_idr{return 6;}
     let fps=period.filter(|v|*v>0).map(|v|1_000_000/v).unwrap_or(30);
-    2+((fps.saturating_sub(30).min(25)*4+12)/25) as usize
+    // Absorb a short burst at 30 fps without dropping a compressed reference.
+    4+((fps.saturating_sub(30).min(25)*2+12)/25) as usize
 }
 /// Saturation is not a decoder failure. Keep the current generation and
 /// drain its already accepted prefix; do not resume dependent pictures until IDR.
@@ -98,8 +99,8 @@ pub(crate) fn has_vcl(mask:u32)->bool{mask&((0b11111<<1)|(0b111<<19))!=0}
         assert_eq!(c.period(None),Some(33_333));
         for _ in 0..7{assert_eq!(c.observe(16_667),None);}
         assert_eq!(c.observe(16_667),Some((30,60)));
-        assert_eq!(queue_limit(Some(33_333),true,false),2);assert_eq!(queue_limit(Some(16_667),true,false),6);
-        assert_eq!(queue_limit(None,true,false),2);assert_eq!(queue_limit(Some(0),true,false),2);
+        assert_eq!(queue_limit(Some(33_333),true,false),4);assert_eq!(queue_limit(Some(16_667),true,false),6);
+        assert_eq!(queue_limit(None,true,false),4);assert_eq!(queue_limit(Some(0),true,false),4);
         assert_eq!(queue_limit(Some(33_333),false,false),6);assert_eq!(queue_limit(Some(33_333),true,true),6);
     }
     #[test]fn overflow_waits_for_accepted_idr_without_restart(){
@@ -119,3 +120,45 @@ impl CallClass{fn record(&mut self,us:u64){self.n+=1;self.sum=self.sum.saturatin
 #[derive(Default)]pub(crate) struct CallStats{pub picture:CallClass,pub empty:CallClass}
 impl CallStats{pub fn record(&mut self,picture:bool,us:u64){if picture{self.picture.record(us)}else{self.empty.record(us)}}}
 #[cfg(test)]#[test]fn call_classes_are_independent(){let mut s=CallStats::default();s.record(true,2000);s.record(true,3000);s.record(false,18000);assert_eq!(s.picture.avg(),2500);assert_eq!(s.picture.max,3000);assert_eq!(s.picture.slow,0);assert_eq!(s.empty.avg(),18000);assert_eq!(s.empty.slow,1);}
+
+// Cadence follows RTP, not the arrival burst. Faster valid RTP intervals take
+// effect immediately so 30->60 does not fill the queue during hysteresis.
+// Slow intervals need the stable cadence decision, not a single lost AU.
+pub(crate) fn feed_period_us(stable:Option<u64>,raw:Option<u64>)->u64{
+    fn nominal(v:u64)->Option<u64>{match v{13_000..=20_000=>Some(16_667),27_000..=40_000=>Some(33_333),_=>None}}
+    let base=stable.and_then(nominal).unwrap_or(16_667);
+    raw.and_then(nominal).map_or(base,|v|v.min(base))
+}
+/// A minimum inter-submit spacing, NOT a playout jitter buffer. No fixed
+/// startup delay; no catch-up burst after a stall; 10% headroom prevents
+/// inevitable scheduler overshoot from accumulating at the nominal FPS.
+pub(crate) fn feed_floor_us(period:u64)->u64{period.clamp(16_667,33_333)*9/10}
+pub(crate) fn feed_delay_us(period:u64,elapsed:u64)->u64{feed_floor_us(period).saturating_sub(elapsed)}
+#[derive(Default)]
+pub(crate) struct PaceStats{pub intervals:u64,pub min_gap:u64,pub gap_sum:u64,pub short:u64,pub waited:u64,pub wait_sum:u64,pub wait_max:u64}
+impl PaceStats{
+    pub fn record(&mut self,gap:u64,period:u64,wait:u64){
+        if gap>0{
+            self.min_gap=if self.intervals==0{gap}else{self.min_gap.min(gap)};
+            self.intervals+=1;self.gap_sum=self.gap_sum.saturating_add(gap);
+            if gap+500<feed_floor_us(period){self.short+=1;}
+        }
+        if wait>0{self.waited+=1;self.wait_sum=self.wait_sum.saturating_add(wait);self.wait_max=self.wait_max.max(wait);}
+    }
+}
+#[cfg(test)]mod pacing_tests{
+    use super::*;
+    #[test]fn burst_spacing_and_idle(){
+        assert_eq!(feed_delay_us(16_667,4_000),11_000);
+        assert_eq!(feed_delay_us(16_667,16_667),0);
+        assert_eq!(feed_delay_us(33_333,8_000),21_999);
+        assert_eq!(feed_delay_us(33_333,50_000),0);
+    }
+    #[test]fn transitions_and_outliers(){
+        assert_eq!(feed_period_us(Some(33_333),Some(16_667)),16_667);
+        assert_eq!(feed_period_us(Some(16_667),Some(33_333)),16_667);
+        assert_eq!(feed_period_us(Some(33_333),Some(100_000)),33_333);
+        assert_eq!(feed_period_us(Some(82_000),None),16_667);
+    }
+    #[test]fn telemetry(){let mut p=PaceStats::default();p.record(0,16_667,0);p.record(15_000,16_667,9_000);p.record(4_000,16_667,0);assert_eq!(p.intervals,2);assert_eq!(p.short,1);assert_eq!(p.min_gap,4_000);assert_eq!(p.waited,1);}
+}

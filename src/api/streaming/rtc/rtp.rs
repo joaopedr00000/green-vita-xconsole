@@ -360,6 +360,7 @@ impl VideoRtp {
                 worker.begin_resync();
             }
             self.waiting_for_keyframe = true;
+            self.needs_clean_idr=true;
             stats.dropped = stats.dropped.saturating_add(1);
             return stats;
         }
@@ -387,7 +388,8 @@ impl VideoRtp {
             return stats;
         }
         let period=self.cadence.period(self.source_frame_duration_us);
-        if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution) {
+        let feed_period_us=crate::streaming::video::timing::feed_period_us(period,stats.source_frame_duration_us);
+        if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
             // A saturated queue is not an AVCDEC error. Keep accepted AUs in order,
             // wait for IDR after a lost reference, and never increment generation here.
             let first=self.queue_recovery.rejected();
@@ -451,6 +453,7 @@ impl VideoRtp {
 
         worker.begin_resync();
         self.waiting_for_keyframe = true;
+        self.needs_clean_idr=true;
         self.damage_score = 0;
     }
 }
