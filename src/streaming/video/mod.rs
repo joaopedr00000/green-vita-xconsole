@@ -1,6 +1,7 @@
 mod decoder;
 pub(crate) mod lab;
 mod lab_fixture;
+mod lab_schedule;
 pub(crate) mod timing;
 pub const AVCDEC_NUM_REF_FRAMES:u32=4;
 pub const AU_PTS_STEP:u64=1500;

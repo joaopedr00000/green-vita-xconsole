@@ -1,4 +1,4 @@
-name: Build GreenVita AVCDEC Offline Lab
+name: Build GreenVita AVCDEC Offline Lab 402
 on:
   push:
     branches: [vita-avcdec-offline-lab]
@@ -13,6 +13,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python3 scripts/generate-avc-lab.py
       - run: rustc --edition=2024 --test src/streaming/video/lab_fixture.rs -o /tmp/lab-fixture-tests && /tmp/lab-fixture-tests
+      - run: rustc --edition=2024 --test src/streaming/video/lab_schedule.rs -o /tmp/lab-schedule-tests && /tmp/lab-schedule-tests
       - run: rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/lab-timing-tests && /tmp/lab-timing-tests
       - uses: actions/upload-artifact@v4
         with:
@@ -35,10 +36,10 @@ jobs:
       - name: Compile offline VPK
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "401"
+          GREEN_VITA_BUILD: "402"
         run: cargo vita build vpk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-AVCDEC-Lab-401
+          name: GreenVita-AVCDEC-Lab-402
           path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
           if-no-files-found: error
