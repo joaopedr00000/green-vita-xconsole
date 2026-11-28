@@ -1,10 +1,13 @@
-name: GreenVita 0.3.6 B1 integration preview
+name: GreenVita 0.3.6 B1 single-package integration
 on:
   push:
     branches: [vita-v0.3.6-beta]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: greenvita-036-b1-integration
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,55 +17,68 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Build fork preview
-        env:
-          RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "361"
-        run: cargo vita build vpk --release
-      - name: Upload fork preview
-        uses: actions/upload-artifact@v4
-        with:
-          name: GreenVita-0.3.6-B1-preview
-          path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
-          if-no-files-found: error
-  original:
-    runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/vita-rust/vitasdk-rs:latest
-    steps:
+          path: modern
       - uses: actions/checkout@v4
         with:
           repository: Day-OS/green-vita
           ref: ae2625d295b4fba005a769b1309fd70dcd6cb63f
           submodules: recursive
-      - name: Isolate package and storage only
+          path: legacy
+      - name: Prepare exact original source with menu and observation adapters
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = ae2625d295b4fba005a769b1309fd70dcd6cb63f
-          python3 - <<'PY'
-          from pathlib import Path
-          p=Path("Cargo.toml")
-          s=p.read_text()
-          assert 'title_id = "GREENVITA"' in s
-          p.write_text(s.replace('title_id = "GREENVITA"', 'title_id = "GVLEGACY1"').replace('title_name = "GreenVita"', 'title_name = "GreenVita Original"'))
-          for p in Path("src").rglob("*.rs"):
-              s=p.read_text()
-              n=s.replace("ux0:data/xcloud-rust","ux0:data/gv-original").replace("ux0:/data/xcloud-rust","ux0:/data/gv-original")
-              if n!=s:p.write_text(n)
-          PY
-          git diff --stat
-          git diff --check
-          git diff > original-isolation.patch
-      - name: Build original comparison client
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/legacy"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/modern"
+          python3 modern/scripts/prepare-legacy.py legacy modern
+          git -C legacy diff --stat
+          git -C legacy diff > original-adapters.patch
+      - name: Build original engine SELF
+        working-directory: legacy
         env:
           RUSTFLAGS: "-C target-feature=-neon"
+          GV_STREAM_ENGINE: legacy
+          GV_BINARY_COMMIT: ${{ github.sha }}
         run: |
+          set -eu
           cargo vita build vpk --release
-          cp target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk GreenVita-Original-0.1.8.vpk
-      - uses: actions/upload-artifact@v4
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              b=z.read("eboot.bin")
+              assert len(b)>100000
+              Path("../modern/static/legacy.self").write_bytes(b)
+          PY
+      - name: Build one VPK with both engines
+        working-directory: modern
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "361"
+          GV_STREAM_ENGINE: modern
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              a=z.read("eboot.bin");b=z.read("legacy.self")
+              assert len(a)>100000 and len(b)>100000 and a!=b
+              assert b==Path("static/legacy.self").read_bytes()
+              Path("../engine-sha256.txt").write_text("modern "+hashlib.sha256(a).hexdigest()+"\nlegacy "+hashlib.sha256(b).hexdigest()+"\n")
+          PY
+      - name: Upload single-package preview
+        uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-Original-0.1.8
+          name: GreenVita-0.3.6-B1-single-package-preview
           path: |
-            GreenVita-Original-0.1.8.vpk
-            original-isolation.patch
+            modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+            original-adapters.patch
+            engine-sha256.txt
           if-no-files-found: error
