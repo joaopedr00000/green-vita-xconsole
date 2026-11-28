@@ -1,6 +1,9 @@
 mod decoder;
 pub(crate) mod lab;
 mod lab_fixture;
+mod lab_legacy;
+mod lab_modern;
+mod lab_capture;
 mod lab_schedule;
 pub(crate) mod timing;
 pub const AVCDEC_NUM_REF_FRAMES:u32=4;
