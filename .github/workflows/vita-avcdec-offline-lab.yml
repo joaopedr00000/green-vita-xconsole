@@ -1,0 +1,44 @@
+name: Build GreenVita AVCDEC Offline Lab
+on:
+  push:
+    branches: [vita-avcdec-offline-lab]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python3 scripts/generate-avc-lab.py
+      - run: rustc --edition=2024 --test src/streaming/video/lab_fixture.rs -o /tmp/lab-fixture-tests && /tmp/lab-fixture-tests
+      - run: rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/lab-timing-tests && /tmp/lab-timing-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AVCDEC-Lab-Fixtures
+          path: lab-fixtures/*.aupack
+          if-no-files-found: error
+  build:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: AVCDEC-Lab-Fixtures
+          path: lab-fixtures
+      - name: Compile offline VPK
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "401"
+        run: cargo vita build vpk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-AVCDEC-Lab-401
+          path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          if-no-files-found: error

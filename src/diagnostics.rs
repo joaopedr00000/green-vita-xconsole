@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DIR: &str = "ux0:data/xcloud-rust";
+const DIR: &str = "ux0:data/green-vita-avc-lab";
 static LOG_STATUS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn log_status()->u64{LOG_STATUS.load(Ordering::Relaxed)}
 const MAX_EVENTS: usize = 512;

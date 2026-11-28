@@ -49,12 +49,5 @@ mod fs_utils {
 fn main() -> anyhow::Result<()> {
     let _app_util = safe_memory::AppUtil::initialize()?;
     diagnostics::initialize();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    runtime.block_on(async {
-        let app = App::new()?;
-        shell::run(app).await
-    })
+    streaming::video::lab::run()
 }

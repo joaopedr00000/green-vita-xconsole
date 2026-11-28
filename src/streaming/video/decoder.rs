@@ -103,7 +103,7 @@ impl PublicDecoder {
         }
         Err(last.expect("four attempts"))
     }
-    fn try_new(config: DecoderConfig,refs:u32,phy:bool) -> Result<Self> {
+    pub(super) fn try_new(config: DecoderConfig,refs:u32,phy:bool) -> Result<Self> {
         unsafe {
             let library = AvcdecLibrary::initialize(config.decode_width, config.decode_height,refs)?;
 

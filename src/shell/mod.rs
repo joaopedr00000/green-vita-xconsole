@@ -2,7 +2,7 @@
 #[link(name = "SceAudio_stub", kind = "static")]
 unsafe extern "C" {}
 
-mod egui_painter;
+pub(crate) mod egui_painter;
 mod surface;
 
 use crate::app::ui::build_ui;

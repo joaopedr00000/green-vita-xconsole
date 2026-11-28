@@ -31,8 +31,8 @@ ring = { git = "https://github.com/vita-rust/ring.git", branch = "v0.17.14-vita"
 rtc-shared = { git = "https://github.com/Day-OS/rtc.git", branch = "vita" }
 
 [package.metadata.vita]
-title_id = "GREENVITA"
-title_name = "GreenVita"
+title_id = "GVAVCLAB1"
+title_name = "GreenVita AVCDEC Lab"
 assets = "static"
 
 [profile.release]
