@@ -85,6 +85,8 @@ pub struct PublicDecoder {
     width: u32,
     height: u32,
     last_color_info: Option<[u8; 4]>,
+    scratch:Option<CdramBlock>,
+    scratch_requested:bool,
 }
 
 impl PublicDecoder {
@@ -146,7 +148,7 @@ impl PublicDecoder {
                 _library: library,
                 width: config.output_width,
                 height: config.output_height,
-                last_color_info: None,
+                last_color_info: None, scratch:None, scratch_requested:crate::experimental::fixed_target(),
             })
         }
     }
@@ -159,6 +161,13 @@ impl PublicDecoder {
         input_pts:u64,
     ) -> Result<Option<u64>> {
         let input_size=super::timing::pad_access_unit(access_unit).map_err(anyhow::Error::msg)?;
+        let render_target=direct_target;
+        if self.scratch_requested{
+            self.scratch_requested=false;
+            self.scratch=CdramBlock::allocate("avc_fixed_output",self.width*self.height*OUTPUT_BYTES_PER_PIXEL).ok();
+            crate::diagnostics::step("decoder_target_mode",if self.scratch.is_some(){"FIXED_CDRAM_COPY"}else{"FIXED_ALLOC_FAILED_DIRECT"});
+        }
+        let direct_target=self.scratch.as_ref().map_or(render_target,|s|VideoTextureTarget{ptr:s.ptr as usize,pitch:self.width*OUTPUT_BYTES_PER_PIXEL,capacity:s.capacity()});
         unsafe {
             let au = SceAvcdecAu {
                 pts: SceVideodecTimeStamp {
@@ -246,6 +255,14 @@ impl PublicDecoder {
                     output_capacity
                 );
             }
+            if self.scratch.is_some(){
+                let row=self.width.checked_mul(OUTPUT_BYTES_PER_PIXEL).ok_or_else(||anyhow::anyhow!("scratch row overflow"))?;
+                if row_bytes<row||render_target.pitch<row||render_target.pitch.checked_mul(self.height).is_none_or(|n|n>render_target.capacity){bail!("invalid fixed output copy geometry");}
+                for y in 0..self.height as usize{
+                    std::ptr::copy_nonoverlapping(output_ptr.add(y*row_bytes as usize),(render_target.ptr as *mut u8).add(y*render_target.pitch as usize),row as usize);
+                }
+            }
+
             let color = [picture.info.colourPrimaries, picture.info.transferCharacteristics,
                 picture.info.matrixCoefficients, picture.info.videoFullRangeFlag];
             if self.last_color_info != Some(color) {
@@ -270,6 +287,8 @@ pub(super) struct FrameTiming{pub enqueued:Instant,pub stages:DecodeStages,pub g
 pub struct HwVideoDecoder {
     backend: PublicDecoder,
     trace_id:u64,
+    rtp_pts:bool,
+    capture:super::capture::Capture,
     decode_size:(u32,u32),
     calls_by_result:super::timing::CallStats,
     pacing:super::timing::PaceStats,
@@ -285,7 +304,10 @@ impl HwVideoDecoder {
         let backend=PublicDecoder::new(config)?;
         crate::diagnostics::step("lab_decoder","PUBLIC");
         let trace_id=crate::diagnostics::decoder_trace_begin();
-        Ok(Self{backend,trace_id,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
+        let rtp_pts=crate::experimental::rtp_pts();
+        let capture=super::capture::Capture::new(trace_id,crate::experimental::take_capture());
+        crate::diagnostics::step("decoder_pts_mode",if rtp_pts{"RTP"}else{"REGULAR"});
+        Ok(Self{backend,trace_id,rtp_pts,capture,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
             ever_output:false})
@@ -295,11 +317,12 @@ impl HwVideoDecoder {
         self.last_submit.map_or(0,|at|super::timing::startup_floor_us(period,self.seq).saturating_sub(at.elapsed().as_micros() as u64))
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
-    pub fn decode(&mut self,data:&mut Vec<u8>,target:VideoTextureTarget,mut timing:FrameTiming,rtp_timestamp:u32,period:Option<u64>,nal_mask:u32,feed_period_us:u64,paced_wait_us:u64)->Result<Option<FrameTiming>>{
+    pub fn decode(&mut self,data:&mut Vec<u8>,target:VideoTextureTarget,mut timing:FrameTiming,rtp_timestamp:u32,period:Option<u64>,nal_mask:u32,feed_period_us:u64,paced_wait_us:u64,slot:u32)->Result<Option<FrameTiming>>{
         self.last_generation=Some(timing.generation);
         self.seq=self.seq.saturating_add(1);
-        let pts=self.clock.next(rtp_timestamp,Some(feed_period_us));
+        let pts=if self.rtp_pts{self.clock.next(rtp_timestamp,Some(feed_period_us))}else{self.clock.next_regular(rtp_timestamp,feed_period_us)};
         self.period_us=period.unwrap_or(0);
+        let captured=self.capture.copy_input(data);
         let started=Instant::now();
         let gap_us=self.last_submit.replace(started).map_or(0,|v|started.saturating_duration_since(v).as_micros() as u64);
         self.pacing.record(gap_us,feed_period_us,paced_wait_us);
@@ -308,6 +331,8 @@ impl HwVideoDecoder {
         if returned.is_err(){crate::diagnostics::decoder_trace_event(self.trace_id,self.seq,"DECODE_ERROR",gap_us);}
         let returned=returned?;
         let call_us=started.elapsed().as_micros() as u64;
+        self.capture.record(captured,rtp_timestamp,pts,gap_us,feed_period_us,nal_mask,slot);
+        if self.seq<=32||returned.is_none(){crate::diagnostics::decoder_trace_event(self.trace_id,self.seq,match slot{0=>"TARGET_0",1=>"TARGET_1",2=>"TARGET_2",_=>"TARGET_OTHER"},gap_us);}
         self.calls_by_result.record(returned.is_some(),call_us);
         timing.stages.decode_us=call_us;
         self.pending.push(pts,(timing,started,self.seq));

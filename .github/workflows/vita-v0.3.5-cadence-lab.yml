@@ -1,4 +1,4 @@
-name: Build GreenVita 0.3.5 Beta 5 startup pacing experiment
+name: Build GreenVita 0.3.5 Beta 6 regular PTS and output target experiment
 on:
   push:
     branches: [vita-v0.3.5-cadence-lab]
@@ -32,11 +32,11 @@ jobs:
       - name: Compile candidate VPK
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "355"
+          GREEN_VITA_BUILD: "356"
         run: cargo vita build vpk --release
       - name: Upload test package
         uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-0.3.5-Beta5
+          name: GreenVita-0.3.5-Beta6
           path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
           if-no-files-found: error

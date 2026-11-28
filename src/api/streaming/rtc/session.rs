@@ -302,6 +302,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         }
 
         self.last_keyframe_request = Some(now);
+        crate::diagnostics::step("video_keyframe_request","SENT");
         self.backend.notify_keyframe_requested(&mut self.peer);
         self.video.request_keyframe(&mut self.peer);
     }

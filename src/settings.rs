@@ -158,6 +158,8 @@ pub struct Settings {
     pub native_deadzone_percent: u8,
     pub lab_performance_clocks:bool,
     pub lab_audio_gain_percent:u32,
+    pub lab_rtp_pts:bool,
+    pub lab_fixed_decoder_target:bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,7 +196,7 @@ impl Default for Settings {
             game_profiles: HashMap::new(),
             control_map: crate::streaming::input::default_control_map(),
             native_deadzone_percent: 0,
-            lab_performance_clocks:false,lab_audio_gain_percent:100,
+            lab_performance_clocks:false,lab_audio_gain_percent:100,lab_rtp_pts:false,lab_fixed_decoder_target:false,
         }
     }
 }

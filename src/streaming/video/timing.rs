@@ -39,6 +39,9 @@ pub(crate) fn pad_access_unit(data:&mut Vec<u8>)->Result<u32,&'static str>{
 #[derive(Default)]
 pub(crate) struct PtsClock{last:Option<u32>,pts:u64}
 impl PtsClock{
+    pub fn next_regular(&mut self,rtp:u32,period:u64)->u64{
+        self.last=Some(rtp);self.pts=self.pts.saturating_add(if period>=27_000{3000}else{1500});self.pts
+    }
     pub fn next(&mut self,rtp:u32,period_us:Option<u64>)->u64{
         let nominal=period_us.filter(|v|(8_000..=100_000).contains(v)).map(|v|v*90/1000).unwrap_or(1500);
         let step=self.last.replace(rtp).map(|old|u64::from(rtp.wrapping_sub(old))).filter(|d|(720..=9000).contains(d)).unwrap_or(nominal);
@@ -174,14 +177,14 @@ pub(crate) fn startup_floor_us(period:u64,submitted:u64)->u64{
 /// Speed up immediately; two consecutive valid slow intervals are needed to
 /// change the pacing floor. The independent 8-interval HUD cadence is unchanged.
 #[derive(Default)]
-pub(crate) struct FeedCadence{period:u64,slow_run:u8}
+pub(crate) struct FeedCadence{period:u64,slow_run:u8,fast_run:u8}
 impl FeedCadence{
     pub fn observe(&mut self,raw:Option<u64>)->(u64,bool){
         let old=self.period;
         match raw{
-            Some(13_000..=20_000)=>{self.period=16_667;self.slow_run=0;}
-            Some(27_000..=40_000)=>{self.slow_run=self.slow_run.saturating_add(1);if self.slow_run>=2{self.period=33_333;}}
-            _=>{self.slow_run=0;}
+            Some(13_000..=20_000)=>{self.slow_run=0;self.fast_run=self.fast_run.saturating_add(1);if self.fast_run>=3{self.period=16_667;}}
+            Some(27_000..=40_000)=>{self.fast_run=0;self.slow_run=self.slow_run.saturating_add(1);if self.slow_run>=8{self.period=33_333;}}
+            _=>{self.slow_run=0;self.fast_run=0;}
         }
         if self.period==0{self.period=16_667;}
         (self.period,old!=self.period)
@@ -203,7 +206,12 @@ impl FeedCadence{
         assert_eq!(c.observe(Some(33_333)),(16_667,false));
         assert_eq!(c.observe(Some(16_667)),(16_667,false));
         assert_eq!(c.observe(Some(33_333)),(16_667,false));
+        for _ in 0..6{assert_eq!(c.observe(Some(33_333)),(16_667,false));}
         assert_eq!(c.observe(Some(33_333)),(33_333,true));
+        assert_eq!(c.observe(Some(16_667)),(33_333,false));
+        assert_eq!(c.observe(Some(16_667)),(33_333,false));
         assert_eq!(c.observe(Some(16_667)),(16_667,true));
     }
 }
+
+#[cfg(test)]#[test]fn regular_pts_remains_unique_and_exact(){let mut p=PtsClock::default();assert_eq!(p.next_regular(99,16667),1500);assert_eq!(p.next_regular(100,16667),3000);assert_eq!(p.next_regular(99999,33333),6000);}

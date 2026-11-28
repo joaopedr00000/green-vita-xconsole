@@ -96,7 +96,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     ));
     rows.push(SettingsRow::HudPage);
     rows.push(SettingsRow::HudOpacity);
-    rows.extend([1u8, 2].into_iter().map(SettingsRow::Lab));
+    rows.extend([1u8, 2, 3, 4, 5].into_iter().map(SettingsRow::Lab));
     rows.push(SettingsRow::NativeDeadzone);
     rows.extend((0..16).map(SettingsRow::Control));
     rows.push(SettingsRow::ResetControls);
@@ -318,10 +318,14 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                 row_index+=1;
                 ui.small(if pt{"Recuperação adaptativa da fila de vídeo: automática."}else{"Adaptive video queue recovery: automatic."});
                 ui.separator();
-                ui.heading(if pt{"Laboratório 0.3.4"}else{"0.3.4 Lab"});
+                ui.heading(if pt{"Laboratório AVCDEC B6"}else{"AVCDEC B6 Lab"});
                 ui.small(if pt{"Decoder Public e três texturas BGR565: fixos."}else{"Public decoder and three BGR565 textures: fixed."});
                 if checkbox_row(ui,selected_index==row_index,app.settings.lab_performance_clocks,if pt{"Frequências de desempenho".into()}else{"Performance clocks".into()}){commands.push(Command::ToggleLab(1).into());}row_index+=1;
                 if focus_row(ui,selected_index==row_index,format!("{}: {}% >",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150))){commands.push(Command::ToggleLab(2).into());}row_index+=1;
+                if checkbox_row(ui,selected_index==row_index,app.settings.lab_rtp_pts,if pt{"PTS originais RTP (comparação B5)".into()}else{"Original RTP PTS (B5 comparison)".into()}){commands.push(Command::ToggleLab(3).into());}row_index+=1;
+                if checkbox_row(ui,selected_index==row_index,app.settings.lab_fixed_decoder_target,if pt{"AVCDEC: destino fixo + cópia (teste)".into()}else{"AVCDEC: fixed output + copy (test)".into()}){commands.push(Command::ToggleLab(4).into());}row_index+=1;
+                if checkbox_row(ui,selected_index==row_index,crate::experimental::capture_armed(),if pt{"Capturar 120 AUs da próxima sessão".into()}else{"Capture 120 AUs from next session".into()}){commands.push(Command::ToggleLab(5).into());}row_index+=1;
+                ui.small(if pt{"PTS/destino aplicam na próxima inicialização do decoder. Captura opcional contém imagens do jogo, somente local; não envie conteúdo privado."}else{"PTS/output apply on next decoder init. Optional local capture contains game images; do not share private content."});
                 ui.separator();
                 ui.heading(if pt { "Mapeamento dos controles" } else { "Controller mapping" });
                 ui.small(if pt{"Gamepad RAW: automático no Vita; SDL2 para compatibilidade."}else{"RAW gamepad: automatic on Vita; SDL2 compatibility fallback."});
@@ -631,7 +635,7 @@ impl App {
                 self.settings.save();
             }
             Command::ToggleLab(i)=>{
-                match i{1=>self.settings.lab_performance_clocks=!self.settings.lab_performance_clocks,2=>self.settings.lab_audio_gain_percent=match self.settings.lab_audio_gain_percent{100=>125,125=>150,_=>100},_=>{}}
+                match i{1=>self.settings.lab_performance_clocks=!self.settings.lab_performance_clocks,2=>self.settings.lab_audio_gain_percent=match self.settings.lab_audio_gain_percent{100=>125,125=>150,_=>100},3=>self.settings.lab_rtp_pts=!self.settings.lab_rtp_pts,4=>self.settings.lab_fixed_decoder_target=!self.settings.lab_fixed_decoder_target,5=>crate::experimental::toggle_capture(),_=>{}}
                 crate::experimental::configure(&self.settings);self.settings.save();
             }
             Command::CycleNativeDeadzone => {

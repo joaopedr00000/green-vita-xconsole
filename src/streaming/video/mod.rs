@@ -1,4 +1,5 @@
 mod decoder;
+mod capture;
 pub(crate) mod timing;
 pub const AVCDEC_NUM_REF_FRAMES:u32=1;
 pub const AU_PTS_STEP:u64=1500;
@@ -185,6 +186,7 @@ pub(super) struct DirectVideoTargetGuard<'a> {
 
 impl DirectVideoTargetGuard<'_> {
     pub(super) fn target(&self)->VideoTextureTarget{self.target}
+    pub(super) fn index(&self)->usize{self.index}
     pub(super) fn publish(mut self,decoded_at:Instant,enqueued_at:Instant,stages:crate::streaming::hud::DecodeStages) -> DecodedFrame {
         let texture_index=self.index;
         let mut state=self.output.state.lock().unwrap_or_else(|e|e.into_inner());

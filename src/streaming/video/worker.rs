@@ -89,7 +89,7 @@ impl VideoDecodeWorker {
     pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>,feed_period_us:u64) -> bool {
         let generation=self.generation.load(Ordering::Acquire);
         let primed=self.primed_generation.load(Ordering::Acquire)==generation;
-        let pending_limit=super::timing::queue_limit(Some(feed_period_us),primed,clean_idr);
+        let pending_limit=super::timing::queue_limit(Some(feed_period_us),primed,clean_idr).max(if source_frame_duration_us.is_some_and(|p|(13_000..=20_000).contains(&p)){6}else{4});
         if self.access_units.len() >= pending_limit {
             metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
             return false;
@@ -252,7 +252,7 @@ fn decode_queued_access_unit(
     // Measure the hardware call and contain an unexpected decoder panic inside its worker.
     let stages=crate::streaming::hud::DecodeStages {queue_us:dequeued_at.saturating_duration_since(access_unit.queued_at).as_micros() as u64,texture_us:texture_acquired_at.saturating_duration_since(texture_started_at).as_micros() as u64,decode_us:0,..Default::default()};
     let timing=FrameTiming{enqueued:access_unit.queued_at,stages,generation:access_unit.generation};
-    let decode_result=catch_unwind(AssertUnwindSafe(||decoder.as_mut().expect("decoder recreated above").decode(&mut access_unit.data,direct_target.target(),timing,access_unit.rtp_timestamp,access_unit.source_duration_us,access_unit.nal_mask,access_unit.feed_period_us,paced_wait_us)));
+    let decode_result=catch_unwind(AssertUnwindSafe(||decoder.as_mut().expect("decoder recreated above").decode(&mut access_unit.data,direct_target.target(),timing,access_unit.rtp_timestamp,access_unit.source_duration_us,access_unit.nal_mask,access_unit.feed_period_us,paced_wait_us,direct_target.index() as u32)));
     let decode_finished_at=Instant::now();
     if access_unit.generation != generation.load(Ordering::Acquire) {
         return;
