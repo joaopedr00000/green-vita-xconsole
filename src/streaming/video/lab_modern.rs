@@ -122,6 +122,10 @@ impl ModernDecoder {
                 bail!("sceAvcdecQueryDecoderMemSize failed: {ret:#x}");
             }
             if decoder_info.frameMemSize==0{bail!("AVCDEC returned zero frame memory");}
+            // Release the startup reservation only AFTER the SDL renderer exists and
+            // the library/query have succeeded. B403's first legacy case did this;
+            // B404 called try_new directly and retained the entire CDRAM reserve.
+            release_reserved_decoder_cdram();
             let frame_memory=if phy{CdramBlock::allocate_phycont("xcloud_hw_video_phy",decoder_info.frameMemSize)?}
                 else{CdramBlock::allocate("xcloud_hw_video_frame",decoder_info.frameMemSize)?};
             let mut decoder_control = SceAvcdecCtrl {
