@@ -23,8 +23,12 @@ patch("src/main.rs","fn main() -> anyhow::Result<()> {\n    let _app_util","fn m
 patch("src/app/mod.rs","    pub(crate) title_search_query: String,","    pub(crate) title_search_query: String,\n    pub(crate) favorites_only:bool,\n    pub(crate) favorites:std::collections::BTreeSet<String>,\n    pub(crate) settings_category:u8,\n    pub(crate) legacy_confirm:bool,\n    pub(crate) legacy_yes:bool,\n    pub(crate) legacy_status:String,")
 patch("src/app/mod.rs","            title_search_query: String::new(),","            title_search_query: String::new(),\n            favorites_only:false,favorites:crate::favorites::load(),settings_category:0,legacy_confirm:false,legacy_yes:false,legacy_status:String::new(),")
 patch("src/app/command.rs","        let return_to = std::mem::replace(&mut self.state, AppState::ModeSelect { selected: 0 });","        self.settings_category=0;self.legacy_confirm=false;self.legacy_status.clear();\n        let return_to = std::mem::replace(&mut self.state, AppState::ModeSelect { selected: 0 });")
+patch("src/settings.rs","impl Settings {","pub(crate) fn control_profile_key(title_id: Option<&str>) -> &str {\n    title_id.unwrap_or(\"__greenvita_xhome__\")\n}\n\nimpl Settings {")
 p=root/"src/app/ui/screens/settings.rs"
 s=p.read_text()
+anchor="    if let Some(title_id) = title_id.clone() {"
+assert s.count(anchor)==2
+s=s.replace(anchor,"    {\n        let title_id = crate::settings::control_profile_key(title_id.as_deref()).to_owned();",1)
 s=s.replace("    SetShowStreamDebugInfo(bool),\n}","    SetShowStreamDebugInfo(bool),\n    SetCategory(u8),\n    SelectRow(usize),\n    Legacy,\n    ConfirmMode(bool),\n}")
 s=s.replace("    StreamDebug(bool),\n    Back,","    StreamDebug(bool),\n    Legacy,\n    Back,")
 s=s.replace("    rows.push(SettingsRow::Back);\n    rows","    rows.push(SettingsRow::Legacy);\n    rows.push(SettingsRow::Back);\n    rows.into_iter().filter(|r|matches!(r,SettingsRow::Back)||match r{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)=>0,SettingsRow::Legacy=>1,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}=>3,SettingsRow::StreamDebug(_)=>6,SettingsRow::Back=>7}==app.settings_category).collect()")
@@ -38,7 +42,7 @@ ui=ui.replace('if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automát
 a=ui.index("                if app.settings_category==5{")
 b=ui.index("                if app.settings_category==7",a)
 ui=ui[:a]+'                if app.settings_category==5{ui.small(if pt{"Volte ao modo moderno para atualizar."}else{"Return to modern mode to update."});}\n'+ui[b:]
-ui=ui.replace('env!("CARGO_PKG_VERSION")','"0.3.7 Beta 2 · Legacy 0.1.8"')
+ui=ui.replace('env!("CARGO_PKG_VERSION")','"0.3.7 Beta 3 · Legacy 0.1.8"')
 ui=ui.replace("Modo Moderno · original 0.1.8 incluído no mesmo VPK. Encerre o jogo antes de reiniciar.","Modo Legacy · GreenVita original 0.1.8. Desative a opção para retornar ao Moderno.").replace("Modern mode · original 0.1.8 bundled in the same VPK. End the stream before restarting.","Legacy mode · original GreenVita 0.1.8. Turn off to return to Modern.")
 ui=ui.replace('                if app.settings_category==6{ui.small(i18n.text("settings-wifi-turbo-hint"));}','')
 labels='''fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
@@ -70,6 +74,12 @@ patch("src/shell/mod.rs","            if let Some(egui_event) = map_pointer_even
 patch("src/shell/mod.rs","    loop {\n        let loop_started_at","    crate::legacy::ready();\n    loop {\n        if crate::legacy::requested(){return Ok(());}\n        let loop_started_at")
 patch("src/shell/mod.rs","        app.tick().await?;","        if crate::legacy::requested(){return Ok(());}\n        app.tick().await?;")
 patch("src/shell/mod.rs","        surface.draw_scene(matches!(&app.state, AppState::Streaming(_)))?;","        if crate::legacy::requested(){return Ok(());}\n        surface.draw_scene(matches!(&app.state, AppState::Streaming(_)))?;\n        if let Some(s)=app.state.streaming(){if !s.paused{crate::legacy_telemetry::sample(s.video_size());}}")
+p=root/"src/app/stream_session/session.rs"
+s=p.read_text()
+assert s.count("self\n            .title_id\n            .as_deref()\n            .and_then(|title_id| settings.game_profile(title_id))")==1
+assert s.count("self.title_id\n            .as_deref()\n            .and_then(|title_id| settings.game_profile(title_id))")==2
+s=s.replace("self\n            .title_id\n            .as_deref()\n            .and_then(|title_id| settings.game_profile(title_id))","settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref()))").replace("self.title_id\n            .as_deref()\n            .and_then(|title_id| settings.game_profile(title_id))","settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref()))")
+p.write_text(s)
 patch("src/app/stream_session/session.rs","        let backend = PlaybackBackend::start_xbox(stream)?;","        crate::legacy_telemetry::begin();\n        let backend = PlaybackBackend::start_xbox(stream)?;")
 patch("src/app/stream_session/session.rs","    pub(super) async fn stop(self) -> Result<()> {","    pub(super) async fn stop(self) -> Result<()> {\n        crate::legacy_telemetry::end();")
 patch("src/streaming/video/worker.rs","    metrics::METRICS.decode_us.store(\n        decode_started_at.elapsed().as_micros() as u64,\n        Ordering::Relaxed,\n    );","    let measured_us=decode_started_at.elapsed().as_micros() as u64;\n    metrics::METRICS.decode_us.store(measured_us,Ordering::Relaxed);\n    crate::legacy_telemetry::call(measured_us,matches!(&decode_result,Ok(Ok(true))),matches!(&decode_result,Ok(Err(_))|Err(_)));")

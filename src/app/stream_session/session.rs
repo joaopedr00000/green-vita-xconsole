@@ -137,10 +137,7 @@ impl StreamingSession {
             self.ignore_confirm_until_release = false;
         }
 
-        let swap_shoulders_and_triggers = self
-            .title_id
-            .as_deref()
-            .and_then(|title_id| settings.game_profile(title_id))
+        let swap_shoulders_and_triggers = settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref()))
             .is_some_and(|profile| profile.swap_shoulders_and_triggers);
         if swap_shoulders_and_triggers {
             std::mem::swap(&mut frame.left_shoulder, &mut frame.left_trigger);
@@ -152,25 +149,21 @@ impl StreamingSession {
 
     pub(crate) fn native_config(&self, settings: &Settings) -> Option<crate::native_input::Config> {
         if self.ignore_confirm_until_release { return None; }
-        let swap = self.title_id.as_deref().and_then(|id| settings.game_profile(id)).is_some_and(|p| p.swap_shoulders_and_triggers);
+        let swap = settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref())).is_some_and(|p| p.swap_shoulders_and_triggers);
         Some(crate::native_input::Config { rear: self.rear_touch_enabled(settings), front: self.front_touch_auxiliary_buttons(settings), front_sticks: self.front_touch_stick_clicks(settings), swap, map: settings.control_map, deadzone_percent: settings.native_deadzone_percent })
     }
 
     pub(crate) fn front_touch_auxiliary_buttons(&self, settings: &Settings) -> bool {
-        self.title_id
-            .as_deref()
-            .and_then(|title_id| settings.game_profile(title_id))
+        settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref()))
             .is_some_and(|profile| profile.front_touch_auxiliary_buttons)
     }
 
     pub(crate) fn front_touch_stick_clicks(&self,settings:&Settings)->bool{
-        self.title_id.as_deref().and_then(|id|settings.game_profile(id)).is_some_and(|p|p.front_touch_stick_clicks)
+        settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref())).is_some_and(|p|p.front_touch_stick_clicks)
     }
 
     pub(crate) fn rear_touch_enabled(&self, settings: &Settings) -> bool {
-        self.title_id
-            .as_deref()
-            .and_then(|title_id| settings.game_profile(title_id))
+        settings.game_profile(crate::settings::control_profile_key(self.title_id.as_deref()))
             .is_none_or(|profile| profile.rear_touch_enabled)
     }
 

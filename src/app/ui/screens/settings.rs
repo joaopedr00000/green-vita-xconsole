@@ -69,7 +69,8 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     if *locale_expanded {
         rows.extend(Locale::ALL.iter().copied().map(SettingsRow::LocaleOption));
     }
-    if let Some(title_id) = title_id.clone() {
+    {
+        let title_id = crate::settings::control_profile_key(title_id.as_deref()).to_owned();
         let enabled = app
             .settings
             .game_profile(&title_id)
@@ -119,7 +120,7 @@ fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|Settin
 /// D-pad + Confirm can reach every row, not just touch.
 pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
     let theme=Theme::dark();let i18n=I18n::new(app.settings.locale);
-    let AppState::Settings{selected,..}=&app.state else{return;};
+    let AppState::Settings{selected,title_id,..}=&app.state else{return;};
     let pt=app.settings.locale.as_str().starts_with("pt");
     let categories=if pt{["Geral","Vídeo e streaming","Áudio","Controles","Desempenho","Atualizações","Diagnósticos","Sobre"]}else{["General","Video and streaming","Audio","Controls","Performance","Updates","Diagnostics","About"]};
     let mut frame=egui::Frame::central_panel(&ctx.style());frame.fill=egui::Color32::from_rgb(17,19,17);
@@ -147,6 +148,9 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                 if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});}
                 if app.settings_category==4{ui.small(if pt{"Sincronização extrema: automática"}else{"Extreme synchronization: automatic"});}
                 if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automático"}else{"RAW gamepad: automatic"});}
+                if app.settings_category==3 && title_id.is_none(){
+                    ui.small(if pt{"Perfil de controles: Xbox local (xHome)"}else if app.settings.locale.as_str().starts_with("fr"){"Profil des commandes : Xbox locale (xHome)"}else{"Control profile: local Xbox (xHome)"});
+                }
                 if app.settings_category==5{
                     ui.label(format!("{} {}",if pt{"Versão instalada:"}else{"Installed version:"},env!("CARGO_PKG_VERSION")));
                     let r=app.updater.report();

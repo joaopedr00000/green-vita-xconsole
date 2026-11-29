@@ -202,6 +202,10 @@ impl Default for Settings {
     }
 }
 
+pub(crate) fn control_profile_key(title_id: Option<&str>) -> &str {
+    title_id.unwrap_or("__greenvita_xhome__")
+}
+
 impl Settings {
     pub fn game_profile(&self, title_id: &str) -> Option<&GameProfile> {
         self.game_profiles.get(title_id)
@@ -277,5 +281,39 @@ impl Settings {
         if let Err(error) = result {
             eprintln!("Settings: failed to save: {error:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod control_profile_tests {
+    use super::*;
+    #[test]
+    fn remote_play_profile_persists_without_affecting_cloud_games() {
+        let mut settings = Settings::default();
+        let home = control_profile_key(None).to_owned();
+        let cloud = control_profile_key(Some("cloud-game")).to_owned();
+        assert_ne!(home, cloud);
+        assert!(settings.game_profile(&home).is_none());
+        settings.set_rear_touch_enabled(home.clone(), false);
+        settings.set_swap_shoulders_and_triggers(home.clone(), true);
+        settings.set_front_touch_auxiliary_buttons(home.clone(), true);
+        settings.set_front_touch_stick_clicks(home, true);
+        settings.set_rear_touch_enabled(cloud, true);
+        let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        let h = restored.game_profile(control_profile_key(None)).unwrap();
+        assert!(!h.rear_touch_enabled && h.swap_shoulders_and_triggers);
+        assert!(h.front_touch_auxiliary_buttons && h.front_touch_stick_clicks);
+        let c = restored.game_profile(control_profile_key(Some("cloud-game"))).unwrap();
+        assert!(c.rear_touch_enabled && !c.swap_shoulders_and_triggers);
+        assert!(!c.front_touch_auxiliary_buttons && !c.front_touch_stick_clicks);
+        assert!(restored.game_profile("other-game").is_none());
+    }
+    #[test]
+    fn old_settings_keep_the_original_touch_defaults() {
+        let restored: Settings = serde_json::from_str(r#"{"game_profiles":{"game":{"rear_touch_enabled":false}}}"#).unwrap();
+        let home = restored.game_profile(control_profile_key(None)).cloned().unwrap_or_default();
+        assert!(home.rear_touch_enabled && !home.swap_shoulders_and_triggers);
+        assert!(!home.front_touch_auxiliary_buttons && !home.front_touch_stick_clicks);
+        assert!(!restored.game_profile("game").unwrap().rear_touch_enabled);
     }
 }

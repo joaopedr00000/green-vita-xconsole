@@ -1,4 +1,4 @@
-name: GreenVita 0.3.7 B2 Direct Updater
+name: GreenVita 0.3.7 B3 Remote Play Controls
 on:
   push:
     branches: [vita-v0.3.7-updater]
@@ -69,7 +69,7 @@ jobs:
         working-directory: modern
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "372"
+          GREEN_VITA_BUILD: 373"
           GV_STREAM_ENGINE: modern
           GV_BINARY_COMMIT: ${{ github.sha }}
         run: |
@@ -90,7 +90,7 @@ jobs:
       - name: Upload single-package preview
         uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-0.3.7-B2-Updater
+          name: GreenVita-0.3.7-B3-Updater
           path: |
             modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
             original-adapters.patch
@@ -106,12 +106,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: GreenVita-0.3.7-B2-Updater
+          name: GreenVita-0.3.7-B3-Updater
           path: dist
       - name: Verify both engines and compute checksum
         run: |
           set -euo pipefail
-          grep -q '^version = "0.3.7-beta.2"$' Cargo.toml
+          grep -q '^version = "0.3.7-beta.3"$' Cargo.toml
           p=dist/modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
           test -s "$p"
           mkdir -p release
@@ -127,8 +127,8 @@ jobs:
               expected="modern "+hashlib.sha256(a).hexdigest()+"\nlegacy "+hashlib.sha256(b).hexdigest()+"\n"
               assert pathlib.Path("dist/engine-sha256.txt").read_text()==expected
           PY
-          python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.7-beta.2 release/green-vita-update.bin
-          cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update.bin v0.3.7-beta.2
+          python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.7-beta.3 release/green-vita-update.bin
+          cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update.bin v0.3.7-beta.3
           cd release
           sha256sum green-vita.vpk > green-vita.vpk.sha256
           sha256sum green-vita-update.bin > green-vita-update.bin.sha256
@@ -137,9 +137,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view v0.3.7-beta.2 >/dev/null 2>&1; then
+          if gh release view v0.3.7-beta.3 >/dev/null 2>&1; then
             echo 'Beta already exists; refusing overwrite.'
             exit 1
           fi
-          gh release create v0.3.7-beta.2 release/green-vita.vpk release/green-vita.vpk.sha256 release/green-vita-update.bin release/green-vita-update.bin.sha256 --target "$GITHUB_SHA" --title "GreenVita v0.3.7 Beta 2 - Internal Updater" --notes-file docs/releases/v0.3.7-beta.2.md --prerelease --latest=false
-          gh release view v0.3.7-beta.2 --json url,isDraft,isPrerelease,assets
+          gh release create v0.3.7-beta.3 release/green-vita.vpk release/green-vita.vpk.sha256 release/green-vita-update.bin release/green-vita-update.bin.sha256 --target "$GITHUB_SHA" --title "GreenVita v0.3.7 Beta 3 - Remote Play Controls" --notes-file docs/releases/v0.3.7-beta.3.md --prerelease --latest=false
+          gh release view v0.3.7-beta.3 --json url,isDraft,isPrerelease,assets
