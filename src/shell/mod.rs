@@ -255,6 +255,8 @@ pub async fn run(mut app: App) -> Result<()> {
         );
 
         app.tick().await?;
+        app.tick_update();
+        if crate::update_install::requested(){crate::native_input::disable();return Ok(());}
         if crate::legacy::requested(){crate::native_input::disable();return Ok(());}
         let output = app.state.streaming().map(|s| s.direct_video_output());
         let perf=output.is_some() && app.settings.lab_performance_clocks;
@@ -346,6 +348,7 @@ pub async fn run(mut app: App) -> Result<()> {
         if !live_pacing || !reuse || claimed{
             surface.draw_scene(matches!(&app.state, AppState::Streaming(_)))?;
             surface.paint_egui(&textures_delta)?;
+            crate::update_install::confirm_display();
             last_present=Instant::now();
         }else{
             // Cached overlay + no new picture: no redundant swap. Backend,

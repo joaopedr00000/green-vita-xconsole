@@ -47,7 +47,7 @@ pub struct App {
     pub(crate) artwork_retry: HashMap<(String, crate::api::catalog::worker::ImageKind), Instant>,
     /// At most one automatic stream rejoin per user-initiated launch.
     pub(crate) auto_reconnect_used: bool,
-    pub(crate) release_update: Arc<Mutex<Option<String>>>,
+    pub(crate) updater: crate::updates::Updater,
     pub(crate) region_ping_ms: Arc<Mutex<HashMap<String, u64>>>, 
 }
 
@@ -56,15 +56,8 @@ impl App {
         let settings = Settings::load();
         crate::settings::set_active_stream_profile(settings.stream_profile);
         let service = Service::new(settings.locale.as_str());
-        let release_update = Arc::new(Mutex::new(None));
-        let update_slot = Arc::clone(&release_update);
-        tokio::spawn(async move {
-            if let Some(version) = crate::updates::check_for_update().await {
-                if let Ok(mut target) = update_slot.lock() {
-                    *target = Some(version);
-                }
-            }
-        });
+        let updater=crate::updates::Updater::new();
+        updater.check(settings.update_beta);
         Ok(Self {
             service,
             state: AppState::InitializeAuthentication,
@@ -76,7 +69,7 @@ impl App {
             artwork_focus: None,
             artwork_retry: HashMap::new(),
             auto_reconnect_used: false,
-            release_update,
+            updater,
             region_ping_ms: Arc::new(Mutex::new(HashMap::new())), 
             settings,
         })
@@ -139,4 +132,9 @@ impl App {
         let title_id = self.state.active_title_id()?;
         Some(self.service.title_name_or_id(title_id))
     }
+}
+
+impl App{
+ pub(crate) fn update_idle(&self)->bool{match &self.state{AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}=>true,AppState::Settings{return_to,..}=>matches!(return_to.as_ref(),AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}),_=>false}}
+ pub(crate) fn tick_update(&mut self){use crate::updates::Phase;if !self.update_idle()||crate::legacy::requested(){return;}match self.updater.report().phase{Phase::Available if self.settings.update_automatic&&!self.legacy_confirm=>self.updater.download(),Phase::Ready=>{if self.updater.cancelled(){self.updater.cancel_ready();}else{crate::update_install::request();}},_=>{}}}
 }

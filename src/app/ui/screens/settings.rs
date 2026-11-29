@@ -30,6 +30,7 @@ pub enum Command {
     SelectRow(usize),
     Legacy,
     ConfirmMode(bool),
+    UpdateChannel, UpdateAuto, CheckUpdate, DownloadUpdate, CancelUpdate,
 }
 
 #[derive(Clone)]
@@ -50,6 +51,7 @@ enum SettingsRow {
     Control(usize),
     ResetControls,
     Legacy,
+    UpdateChannel, UpdateAuto, CheckUpdate, DownloadUpdate,
     Back,
 }
 
@@ -106,10 +108,11 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     rows.push(SettingsRow::NativeDeadzone);
     rows.extend((0..16).map(SettingsRow::Control));
     rows.push(SettingsRow::ResetControls);
+    rows.extend([SettingsRow::UpdateChannel,SettingsRow::UpdateAuto,SettingsRow::CheckUpdate,SettingsRow::DownloadUpdate]);
     rows.push(SettingsRow::Back);
     rows.into_iter().filter(|row|matches!(row,SettingsRow::Back)||row_category(row)==app.settings_category).collect()
 }
-fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)|SettingsRow::Legacy=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
+fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)|SettingsRow::Legacy=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::UpdateChannel|SettingsRow::UpdateAuto|SettingsRow::CheckUpdate|SettingsRow::DownloadUpdate=>5,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
 
 /// Editable settings, persisted immediately on each change. Every interactive row is a
 /// `SelectableLabel` (`focus_row`) addressed by one flat index, so
@@ -146,8 +149,23 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                 if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automático"}else{"RAW gamepad: automatic"});}
                 if app.settings_category==5{
                     ui.label(format!("{} {}",if pt{"Versão instalada:"}else{"Installed version:"},env!("CARGO_PKG_VERSION")));
-                    if let Some(version)=app.release_update.lock().ok().and_then(|v|v.clone()){let mut args=FluentArgs::new();args.set("version",arg_string(version));ui.colored_label(theme.accent,i18n.text_with("update-available",args));}
-                    ui.small(if pt{"Instalador interno em desenvolvimento; instalação manual pelo VitaShell nesta compilação de teste."}else{"Internal installer under development; install manually via VitaShell in this test build."});
+                    let r=app.updater.report();
+                    let label=match r.phase{
+                        crate::updates::Phase::Idle=>if pt{"Pronto"}else{"Ready"},
+                        crate::updates::Phase::Checking=>if pt{"Verificando..."}else{"Checking..."},
+                        crate::updates::Phase::Current=>if pt{"Já atualizado"}else{"Up to date"},
+                        crate::updates::Phase::Available=>if pt{"Atualização disponível"}else{"Update available"},
+                        crate::updates::Phase::Downloading=>if pt{"Baixando"}else{"Downloading"},
+                        crate::updates::Phase::Preparing=>if pt{"Preparando instalação"}else{"Preparing installation"},
+                        crate::updates::Phase::Ready=>if pt{"Reiniciando"}else{"Restarting"},
+                        crate::updates::Phase::Cancelled=>if pt{"Cancelado"}else{"Cancelled"},
+                        crate::updates::Phase::Manual=>if pt{"Instalação manual necessária"}else{"Manual installation required"},
+                        crate::updates::Phase::Error=>if pt{"Falha na atualização"}else{"Update error"},
+                    };
+                    ui.colored_label(theme.accent,format!("{label} {}",r.tag));
+                    if !r.detail.is_empty(){ui.small(&r.detail);}
+                    if !r.notes.is_empty()&&matches!(r.phase,crate::updates::Phase::Available|crate::updates::Phase::Manual){ui.collapsing(if pt{"Notas da versão"}else{"Release notes"},|ui|{ui.small(&r.notes);});}
+                    ui.small(if pt{"Instalação fora do jogo. Não desligue durante o reinício."}else{"Installs outside gameplay. Do not power off during restart."});
                 }
                 if app.settings_category==7{ui.label(format!("GreenVita {}",env!("CARGO_PKG_VERSION")));ui.small("Day-OS/green-vita · joaopedr00000/green-vita-xconsole");}
                 for (index,row) in settings_rows(app).iter().enumerate(){
@@ -200,6 +218,10 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::NativeDeadzone=>format!("{}: {}% ›",if pt{"Zona morta"}else{"Deadzone"},app.settings.native_deadzone_percent),
         SettingsRow::Control(i)=>{let labels=crate::streaming::input::CONTROL_LABELS;format!("{} → {} ›",labels[*i],labels.get(app.settings.control_map[*i] as usize).unwrap_or(&"Disabled"))},
         SettingsRow::ResetControls=>if pt{"Restaurar controles padrão"}else{"Restore default controls"}.into(),
+        SettingsRow::UpdateChannel=>format!("{}: {}",if pt{"Canal"}else{"Channel"},if app.settings.update_beta{"Beta"}else if pt{"Estável"}else{"Stable"}),
+        SettingsRow::UpdateAuto=>format!("{}: {}",if pt{"Atualizar automaticamente"}else{"Automatic install"},state(app.settings.update_automatic)),
+        SettingsRow::CheckUpdate=>if pt{"Buscar atualizações"}else{"Check for updates"}.into(),
+        SettingsRow::DownloadUpdate=>if pt{"Baixar, instalar e reiniciar"}else{"Download, install and restart"}.into(),
         SettingsRow::Back=>i18n.text("action-back"),
     }
 }
@@ -296,6 +318,10 @@ impl App {
             SettingsRow::Control(index) => return self.handle_settings_command(Command::CycleControl(*index)),
             SettingsRow::ResetControls => return self.handle_settings_command(Command::ResetControls),
             SettingsRow::Legacy => return self.handle_settings_command(Command::Legacy),
+            SettingsRow::UpdateChannel=>return self.handle_settings_command(Command::UpdateChannel),
+            SettingsRow::UpdateAuto=>return self.handle_settings_command(Command::UpdateAuto),
+            SettingsRow::CheckUpdate=>return self.handle_settings_command(Command::CheckUpdate),
+            SettingsRow::DownloadUpdate=>return self.handle_settings_command(Command::DownloadUpdate),
             SettingsRow::Back => {}
         }
 
@@ -375,6 +401,11 @@ impl App {
                 self.settings.set_front_touch_stick_clicks(title_id,enabled);
                 self.settings.save();
             }
+            Command::UpdateChannel=>{if self.update_idle()&&!self.updater.checking()&&!self.updater.busy(){self.settings.update_beta=!self.settings.update_beta;self.settings.save();self.updater.check(self.settings.update_beta);}}
+            Command::UpdateAuto=>{if self.update_idle()&&!self.updater.busy(){self.settings.update_automatic=!self.settings.update_automatic;self.settings.save();}}
+            Command::CheckUpdate=>{if self.update_idle(){self.updater.check(self.settings.update_beta);}}
+            Command::DownloadUpdate=>{if self.update_idle(){self.updater.download();}}
+            Command::CancelUpdate=>self.updater.cancel(),
             Command::SetCloudRegion(region) => {
                 let allowed = region.as_ref().is_none_or(|host| self.service.api.config.cloud
                     .regions.iter().any(|r| &r.host == host));

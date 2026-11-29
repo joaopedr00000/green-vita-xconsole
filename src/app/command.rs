@@ -84,6 +84,7 @@ impl From<title_list::Command> for AppCommand {
 
 impl App {
     pub async fn handle_command(&mut self, command: AppCommand) -> Result<()> {
+        if self.updater.busy(){if matches!(command,AppCommand::Input(InputCommand::Back)|AppCommand::Screen(ScreenCommand::Settings(settings::Command::CancelUpdate))){self.updater.cancel();}return Ok(());}
         match command {
             AppCommand::Input(command) => self.handle_input_command(command).await?,
             AppCommand::Menu(command) => self.handle_menu_command(command)?,

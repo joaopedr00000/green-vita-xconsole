@@ -153,6 +153,8 @@ pub struct Settings {
     pub stream_profile: StreamProfile,
     /// Only a host returned in the signed-in account's regional allowlist is accepted.
     pub preferred_cloud_region: Option<String>,
+    pub update_beta:bool,
+    pub update_automatic:bool,
     pub game_profiles: HashMap<String, GameProfile>,
     pub control_map: [u8; 16],
     pub native_deadzone_percent: u8,
@@ -191,6 +193,7 @@ impl Default for Settings {
             hud_page:0,hud_opacity:85,
             stream_profile: StreamProfile::Quality,
             preferred_cloud_region: None,
+            update_beta:false,update_automatic:false,
             game_profiles: HashMap::new(),
             control_map: crate::streaming::input::default_control_map(),
             native_deadzone_percent: 0,

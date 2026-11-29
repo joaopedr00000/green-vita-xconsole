@@ -14,6 +14,8 @@ mod settings;
 mod shell;
 mod streaming;
 mod updates;
+mod update_package;
+mod update_install;
 mod legacy;
 mod favorites;
 
@@ -49,10 +51,12 @@ mod fs_utils {
 }
 
 fn main() -> anyhow::Result<()> {
+    update_install::startup();
     legacy::boot();
-    let result=run_app();
+    run_app()?;
+    if update_install::requested(){return update_install::finish();}
     if legacy::requested(){legacy::finish().map_err(anyhow::Error::msg)?;}
-    result
+    Ok(())
 }
 fn run_app()->anyhow::Result<()>{
     let _app_util = safe_memory::AppUtil::initialize()?;

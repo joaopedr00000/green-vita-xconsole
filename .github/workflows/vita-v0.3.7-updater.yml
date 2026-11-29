@@ -1,0 +1,144 @@
+name: GreenVita 0.3.7 B2 Direct Updater
+on:
+  push:
+    branches: [vita-v0.3.7-updater]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: greenvita-037-updater
+  cancel-in-progress: true
+jobs:
+  signaling-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc --edition=2024 --test src/api_xbox/region.rs -o /tmp/region-tests && /tmp/region-tests
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/signaling-tests/Cargo.toml
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml
+  build:
+    needs: signaling-tests
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: modern
+      - uses: actions/checkout@v4
+        with:
+          repository: Day-OS/green-vita
+          ref: ae2625d295b4fba005a769b1309fd70dcd6cb63f
+          submodules: recursive
+          path: legacy
+      - name: Test modern Annex-B normalization and cadence
+        working-directory: modern
+        run: |
+          rustc --edition=2024 --test src/streaming/video/au_normalize.rs -o /tmp/au-normalize-tests && /tmp/au-normalize-tests
+          rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/stream-timing-tests && /tmp/stream-timing-tests
+          rustc --edition=2024 --test src/diagnostics/retention.rs -o /tmp/retention-tests && /tmp/retention-tests
+      - name: Prepare exact original source with menu and observation adapters
+        run: |
+          set -eu
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/legacy"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/modern"
+          python3 modern/scripts/prepare-legacy.py legacy modern
+          git -C legacy diff --stat
+          git -C legacy diff > original-adapters.patch
+      - name: Build original engine SELF
+        working-directory: legacy
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GV_STREAM_ENGINE: legacy
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              b=z.read("eboot.bin")
+              assert len(b)>100000
+              Path("../modern/static/legacy.self").write_bytes(b)
+          PY
+      - name: Build one VPK with both engines
+        working-directory: modern
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "372"
+          GV_STREAM_ENGINE: modern
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              a=z.read("eboot.bin");b=z.read("legacy.self")
+              assert len(a)>100000 and len(b)>100000 and a!=b
+              assert b==Path("static/legacy.self").read_bytes()
+              Path("../engine-sha256.txt").write_text("modern "+hashlib.sha256(a).hexdigest()+"\nlegacy "+hashlib.sha256(b).hexdigest()+"\n")
+          PY
+      - name: Upload single-package preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-0.3.7-B2-Updater
+          path: |
+            modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+            original-adapters.patch
+            engine-sha256.txt
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GreenVita-0.3.7-B2-Updater
+          path: dist
+      - name: Verify both engines and compute checksum
+        run: |
+          set -euo pipefail
+          grep -q '^version = "0.3.7-beta.2"$' Cargo.toml
+          p=dist/modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          test -s "$p"
+          mkdir -p release
+          cp "$p" release/green-vita.vpk
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile
+          with zipfile.ZipFile("release/green-vita.vpk") as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              a=z.read("eboot.bin")
+              b=z.read("legacy.self")
+              assert len(a)>100000 and len(b)>100000 and a!=b
+              expected="modern "+hashlib.sha256(a).hexdigest()+"\nlegacy "+hashlib.sha256(b).hexdigest()+"\n"
+              assert pathlib.Path("dist/engine-sha256.txt").read_text()==expected
+          PY
+          python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.7-beta.2 release/green-vita-update.bin
+          cd release
+          sha256sum green-vita.vpk > green-vita.vpk.sha256
+          sha256sum green-vita-update.bin > green-vita-update.bin.sha256
+      - name: Publish official beta without replacing stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.3.7-beta.2 >/dev/null 2>&1; then
+            echo 'Beta already exists; refusing overwrite.'
+            exit 1
+          fi
+          gh release create v0.3.7-beta.2 release/green-vita.vpk release/green-vita.vpk.sha256 release/green-vita-update.bin release/green-vita-update.bin.sha256 --target "$GITHUB_SHA" --title "GreenVita v0.3.7 Beta 2 - Internal Updater" --notes-file docs/releases/v0.3.7-beta.2.md --prerelease --latest=false
+          gh release view v0.3.7-beta.2 --json url,isDraft,isPrerelease,assets
