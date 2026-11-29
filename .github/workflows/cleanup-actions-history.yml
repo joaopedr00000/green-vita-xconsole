@@ -1,0 +1,20 @@
+name: One-time Actions history cleanup
+on:
+  push:
+    branches: [maintenance/actions-cleanup-036]
+    paths: [.github/workflows/cleanup-actions-history.yml]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: green-vita-actions-cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove selected completed runs only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cleanup-actions-history.py
