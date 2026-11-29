@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustc --edition=2024 --test src/api_xbox/region.rs -o /tmp/region-tests && /tmp/region-tests
-      - run: cargo test --manifest-path scripts/signaling-tests/Cargo.toml
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/signaling-tests/Cargo.toml
   build:
     needs: signaling-tests
     runs-on: ubuntu-latest
@@ -95,3 +95,47 @@ jobs:
             original-adapters.patch
             engine-sha256.txt
           if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GreenVita-0.3.7-B1-Home-Fix
+          path: dist
+      - name: Verify both engines and compute checksum
+        run: |
+          set -euo pipefail
+          grep -q '^version = "0.3.7-beta.1"$' Cargo.toml
+          p=dist/modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          test -s "$p"
+          mkdir -p release
+          cp "$p" release/green-vita.vpk
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile
+          with zipfile.ZipFile("release/green-vita.vpk") as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              a=z.read("eboot.bin")
+              b=z.read("legacy.self")
+              assert len(a)>100000 and len(b)>100000 and a!=b
+              expected="modern "+hashlib.sha256(a).hexdigest()+"\nlegacy "+hashlib.sha256(b).hexdigest()+"\n"
+              assert pathlib.Path("dist/engine-sha256.txt").read_text()==expected
+          PY
+          cd release
+          sha256sum green-vita.vpk > green-vita.vpk.sha256
+      - name: Publish official beta without replacing stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.3.7-beta.1 >/dev/null 2>&1; then
+            echo 'Beta already exists; refusing overwrite.'
+            exit 1
+          fi
+          gh release create v0.3.7-beta.1 release/green-vita.vpk release/green-vita.vpk.sha256 --target "$GITHUB_SHA" --title "GreenVita v0.3.7 Beta 1 - Remote Play Fix" --notes-file docs/releases/v0.3.7-beta.1.md --prerelease --latest=false
+          gh release view v0.3.7-beta.1 --json url,isDraft,isPrerelease,assets
