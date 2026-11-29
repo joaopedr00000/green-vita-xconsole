@@ -51,7 +51,7 @@ mod fs_utils {
 }
 
 fn main() -> anyhow::Result<()> {
-    update_install::startup();
+    update_install::startup()?;
     legacy::boot();
     run_app()?;
     if update_install::requested(){return update_install::finish();}

@@ -84,13 +84,49 @@ pub(crate) fn finish()->Result<()>{
  let r=(||->Result<()>{for i in 0..3{swap(&slot("new",i),&live(i),&slot("park",i),&j.new[i],&j.old[i])?;sync_disk()?;}ensure!(all(&j.new),"post-install verification failed");restart()})();
  eprintln!("update commit/restart failed: {r:?}");restore(&j).context("rollback failed; reinstall official VPK with VitaShell")?;let _=restart();bail!("update rolled back; reopen GreenVita")
 }
-pub(crate) fn startup(){
- if missing(&root()){return;}if !owned(){BLOCKED.store(true,Ordering::Release);return;}
- if missing(&journal()){if clean().is_err(){BLOCKED.store(true,Ordering::Release);}return;}
+pub(crate) fn startup()->Result<()>{
+ if missing(&root()){return Ok(());}if !owned(){BLOCKED.store(true,Ordering::Release);return Ok(());}
+ if missing(&journal()){if clean().is_err(){BLOCKED.store(true,Ordering::Release);}return Ok(());}
+ let mut unmounted=false;
  let r=(||->Result<()>{let j=read()?;
  if all(&j.new)&&j.version==CURRENT&&backup(&j){CONFIRM.store(true,Ordering::Release);return Ok(());}
  if all(&j.old)&&backup(&j){clean()?;BLOCKED.store(true,Ordering::Release);return Ok(());}
- ensure!(backup(&j)&&known(&j),"unknown installed package");unmount()?;restore(&j)?;restart()})();
+ ensure!(backup(&j)&&known(&j),"unknown installed package");unmount()?;unmounted=true;restore(&j)?;restart()})();
  if r.is_err(){BLOCKED.store(true,Ordering::Release);eprintln!("update recovery requires attention: {r:?}");}
+ if unmounted{return r.context("reopen GreenVita or reinstall official VPK with VitaShell");}Ok(())
 }
 pub(crate) fn confirm_display(){if !CONFIRM.swap(false,Ordering::AcqRel){return;}let r=(||->Result<()>{let j=read()?;ensure!(j.version==CURRENT&&all(&j.new)&&backup(&j),"boot verification failed");clean()})();if r.is_err(){BLOCKED.store(true,Ordering::Release);}}
+
+#[cfg(test)]mod tests{
+ use super::*;use crate::update_package::Manifest;
+ fn sfo()->Vec<u8>{
+  let mut b=Vec::new();b.extend(b"\0PSF");b.extend(0x101u32.to_le_bytes());b.extend(52u32.to_le_bytes());b.extend(72u32.to_le_bytes());b.extend(2u32.to_le_bytes());
+  for (ko,len,max,off) in [(0u16,10u32,12u32,0u32),(9,6,8,12)]{b.extend(ko.to_le_bytes());b.extend(0x204u16.to_le_bytes());b.extend(len.to_le_bytes());b.extend(max.to_le_bytes());b.extend(off.to_le_bytes());}
+  b.extend(b"TITLE_ID\0APP_VER\0");b.resize(72,0);b.extend(b"GREENVITA\0");b.resize(84,0);b.extend(b"00.00\0");b.resize(92,0);b
+ }
+ fn make_stage(tag:&str)->Journal{
+  let p=begin().unwrap();
+  let new=[sfo(),vec![7u8;100001],vec![8u8;100002]];
+  let files:Vec<Entry>=new.iter().zip(FILES).map(|(b,n)|Entry{name:n.into(),size:b.len()as u64,sha256:pkg::hex(ring::digest::digest(&ring::digest::SHA256,b).as_ref())}).collect();
+  let resources=["sce_sys/icon0.png","sce_sys/livearea/contents/template.xml"].iter().map(|n|pkg::entry(&Path::new(LIVE).join(n),n).unwrap()).collect();
+  let m=Manifest{version:tag.into(),files,resources};
+  let raw=serde_json::to_vec(&m).unwrap();let mut f=File::create(p).unwrap();f.write_all(b"GVUPD01\0").unwrap();f.write_all(&(raw.len()as u32).to_le_bytes()).unwrap();f.write_all(&raw).unwrap();for b in &new{f.write_all(b).unwrap();}drop(f);
+  prepare(tag,&AtomicBool::new(false)).unwrap();read().unwrap()
+ }
+ #[test]fn transaction_cancel_mixed_rollback_and_confirm(){
+  // Single filesystem test in a private temporary working directory; Vita
+  // mount names are ordinary relative directories on the Linux host.
+  let cwd=std::env::current_dir().unwrap();let dir=std::env::temp_dir().join(format!("gv-update-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));fs::create_dir(&dir).unwrap();
+  struct Guard(PathBuf,PathBuf);impl Drop for Guard{fn drop(&mut self){let _=std::env::set_current_dir(&self.0);let _=fs::remove_dir_all(&self.1);}}
+  let _g=Guard(cwd,dir.clone());std::env::set_current_dir(&dir).unwrap();
+  fs::create_dir_all(Path::new(LIVE).join("sce_sys/livearea/contents")).unwrap();
+  fs::write(live(0),sfo()).unwrap();fs::write(live(1),vec![1u8;100001]).unwrap();fs::write(live(2),vec![2u8;100002]).unwrap();
+  fs::write(Path::new(LIVE).join("sce_sys/icon0.png"),b"icon").unwrap();fs::write(Path::new(LIVE).join("sce_sys/livearea/contents/template.xml"),b"xml").unwrap();
+  let tag="v0.3.7-beta.3";
+  let j=make_stage(tag);assert!(all(&j.old)&&backup(&j));cancel_ready().unwrap();assert!(missing(&root())&&all(&j.old));
+  let j=make_stage(tag);swap(&slot("new",1),&live(1),&slot("park",1),&j.new[1],&j.old[1]).unwrap();assert!(!all(&j.old)&&known(&j));
+  fs::write(live(2),b"unknown").unwrap();assert!(restore(&j).is_err());assert_eq!(fs::read(live(2)).unwrap(),b"unknown");
+  fs::remove_file(live(2)).unwrap();restore(&j).unwrap();assert!(all(&j.old));clean().unwrap();
+  let j=make_stage(tag);for i in 0..3{swap(&slot("new",i),&live(i),&slot("park",i),&j.new[i],&j.old[i]).unwrap();}assert!(all(&j.new)&&backup(&j));clean().unwrap();assert!(missing(&root())&&all(&j.new));
+ }
+}

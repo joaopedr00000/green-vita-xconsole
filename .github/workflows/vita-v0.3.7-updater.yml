@@ -128,6 +128,7 @@ jobs:
               assert pathlib.Path("dist/engine-sha256.txt").read_text()==expected
           PY
           python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.7-beta.2 release/green-vita-update.bin
+          cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update.bin v0.3.7-beta.2
           cd release
           sha256sum green-vita.vpk > green-vita.vpk.sha256
           sha256sum green-vita-update.bin > green-vita-update.bin.sha256
