@@ -6,6 +6,7 @@ mod lab_modern;
 mod lab_capture;
 mod lab_transform;
 mod lab_schedule;
+mod lab407_plan;
 pub(crate) mod timing;
 pub const AVCDEC_NUM_REF_FRAMES:u32=4;
 pub const AU_PTS_STEP:u64=1500;

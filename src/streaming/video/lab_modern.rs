@@ -166,36 +166,28 @@ impl ModernDecoder {
     }
     pub(super) fn decode_with_padding(&mut self,access_unit:&mut Vec<u8>,direct_target:VideoTextureTarget,input_pts:u64,padding:usize)->Result<Option<u64>>{
         let input_size=super::lab_transform::pad(access_unit,padding).map_err(anyhow::Error::msg)?;
+        let r=self.decode_input(access_unit,input_size,input_pts,input_pts,&[direct_target])?;
+        Ok(r[0].map(|(pts,_)|pts))
+    }
+    /// Up to three independent output surfaces using the public array API.
+    /// The backing ES includes an initialized tail, but es.size excludes it.
+    pub(super) fn decode_input(&mut self,es:&mut [u8],size:u32,pts:u64,dts:u64,targets:&[VideoTextureTarget])->Result<[Option<(u64,usize)>;3]>{
+        if !(1..=3).contains(&targets.len())||size==0||es.len().saturating_sub(size as usize)<64{bail!("invalid lab buffers");}
+        for (i,t) in targets.iter().enumerate(){
+            if t.ptr==0||t.pitch%2!=0||t.pitch/2<self.width||t.pitch.checked_mul(self.height).is_none_or(|n|n>t.capacity){bail!("invalid output target");}
+            for u in &targets[..i]{if t.ptr<u.ptr.saturating_add(u.capacity as usize)&&u.ptr<t.ptr.saturating_add(t.capacity as usize){bail!("overlapping output slots");}}
+        }
         unsafe {
-            let au = SceAvcdecAu {
-                pts: SceVideodecTimeStamp {
-                    upper: (input_pts >> 32) as u32,
-                    lower: input_pts as u32,
-                },
-                dts: SceVideodecTimeStamp {
-                    upper: (input_pts >> 32) as u32,
-                    lower: input_pts as u32,
-                },
-                es: SceAvcdecBuf {
-                    pBuf: access_unit.as_mut_ptr() as *mut c_void,
-                    size: input_size,
-                },
+            let au=SceAvcdecAu{
+                pts:SceVideodecTimeStamp{upper:(pts>>32)as u32,lower:pts as u32},
+                dts:SceVideodecTimeStamp{upper:(dts>>32)as u32,lower:dts as u32},
+                es:SceAvcdecBuf{pBuf:es.as_mut_ptr().cast::<c_void>(),size},
             };
-
-            let output_ptr = direct_target.ptr as *mut u8;
-            let output_pitch = direct_target.pitch / OUTPUT_BYTES_PER_PIXEL;
-            let output_capacity = direct_target.capacity;
-            if direct_target.pitch % OUTPUT_BYTES_PER_PIXEL != 0 || output_pitch.checked_mul(self.height).and_then(|n|n.checked_mul(OUTPUT_BYTES_PER_PIXEL)).is_none_or(|n|n>output_capacity) {
-                bail!("invalid BGR565 target pitch or capacity");
-            }
-            if output_pitch < self.width {
-                bail!(
-                    "direct video texture pitch {output_pitch} is smaller than {}",
-                    self.width
-                );
-            }
-
-            let mut picture = SceAvcdecPicture {
+            let mut pictures:[SceAvcdecPicture;3]=std::array::from_fn(|i|{
+                let t=targets[i.min(targets.len()-1)];
+                let output_ptr=t.ptr as *mut u8;
+                let output_pitch=t.pitch/2;
+            SceAvcdecPicture {
                 size: size_of::<SceAvcdecPicture>() as u32,
                 frame: SceAvcdecFrame {
                     pixelType: OUTPUT_PIXEL_FORMAT,
@@ -218,48 +210,26 @@ impl ModernDecoder {
                     pPicture: [output_ptr.cast(), std::ptr::null_mut()],
                 },
                 info: std::mem::zeroed(),
-            };
-            let mut picture_ptr: *mut SceAvcdecPicture = &mut picture;
-            let mut array_picture = SceAvcdecArrayPicture {
-                numOfOutput: 0,
-                numOfElm: 1,
-                pPicture: &mut picture_ptr,
-            };
-
-            let ret = sceAvcdecDecode(&self.decoder.0, &au, &mut array_picture);
-            if ret < 0 {
-                bail!("sceAvcdecDecode failed: {ret:#x}");
             }
-            if array_picture.numOfOutput > 1 { bail!("invalid single-output picture count"); }
-            if array_picture.numOfOutput == 0 {
-                return Ok(None);
+            });
+            let mut pointers:[*mut SceAvcdecPicture;3]=std::array::from_fn(|i|&mut pictures[i] as *mut SceAvcdecPicture);
+            let original=pointers;
+            let mut array=SceAvcdecArrayPicture{numOfOutput:0,numOfElm:targets.len() as _,pPicture:pointers.as_mut_ptr()};
+            let ret=sceAvcdecDecode(&self.decoder.0,&au,&mut array);
+            if ret<0{bail!("sceAvcdecDecode failed: {ret:#x}");}
+            let n=array.numOfOutput as usize;
+            if n>targets.len(){bail!("output count exceeds supplied slots");}
+            let mut out=[None;3];let mut seen=[false;3];
+            for k in 0..n{
+                let Some(slot)=original[..targets.len()].iter().position(|&p|p==pointers[k])else{bail!("unknown picture pointer");};
+                if seen[slot]{bail!("duplicate picture pointer");}seen[slot]=true;
+                let pic=&pictures[slot];let target=targets[slot];
+                if pic.frame.pPicture[0] as usize!=target.ptr||pic.frame.framePitch.checked_mul(2)!=Some(target.pitch){bail!("output pointer or pitch changed");}
+                let color=[pic.info.colourPrimaries,pic.info.transferCharacteristics,pic.info.matrixCoefficients,pic.info.videoFullRangeFlag];
+                if self.last_color_info!=Some(color){crate::diagnostics::decoder_color_info(color,0);self.last_color_info=Some(color);}
+                out[k]=Some((((pic.info.pts.upper as u64)<<32)|pic.info.pts.lower as u64,slot));
             }
-
-            // `framePitch` is in pixels. Validate the complete byte size before trusting the
-            // decoder-provided pitch to write into the SDL texture.
-            let row_bytes = picture
-                .frame
-                .framePitch
-                .checked_mul(OUTPUT_BYTES_PER_PIXEL)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("video frame pitch overflow: {}", picture.frame.framePitch)
-                })?;
-            let output_len = row_bytes.checked_mul(self.height).ok_or_else(|| {
-                anyhow::anyhow!("video output size overflow: {row_bytes} * {}", self.height)
-            })?;
-            if output_len > output_capacity {
-                bail!(
-                    "sceAvcdecDecode produced pitch requiring {output_len} bytes, but output buffer has {} bytes",
-                    output_capacity
-                );
-            }
-            let color = [picture.info.colourPrimaries, picture.info.transferCharacteristics,
-                picture.info.matrixCoefficients, picture.info.videoFullRangeFlag];
-            if self.last_color_info != Some(color) {
-                crate::diagnostics::decoder_color_info(color, 0);
-                self.last_color_info = Some(color);
-            }
-            Ok(Some(((picture.info.pts.upper as u64)<<32)|picture.info.pts.lower as u64))
+            Ok(out)
         }
     }
 }

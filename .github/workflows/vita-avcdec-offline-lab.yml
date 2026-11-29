@@ -1,4 +1,4 @@
-name: Build GreenVita AVCDEC Offline Lab 406
+name: Build GreenVita AVCDEC Offline Lab 407
 on:
   push:
     branches: [vita-avcdec-offline-lab]
@@ -18,9 +18,10 @@ jobs:
       - run: rustc --edition=2024 --test src/streaming/video/lab_fixture.rs -o /tmp/lab-fixture-tests && /tmp/lab-fixture-tests
       - run: rustc --edition=2024 --test src/streaming/video/lab_schedule.rs -o /tmp/lab-schedule-tests && /tmp/lab-schedule-tests
       - run: rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/lab-timing-tests && /tmp/lab-timing-tests
+      - run: rustc --edition=2024 --test src/streaming/video/lab407_plan.rs -o /tmp/lab407-plan-tests && /tmp/lab407-plan-tests
       - run: rustc --edition=2024 --test src/streaming/video/lab_transform.rs -o /tmp/lab-transform-tests && /tmp/lab-transform-tests
-      - run: rustc --edition=2024 scripts/verify-lab406.rs -o /tmp/verify-lab406
-      - run: python3 scripts/verify-lab406.py /tmp/verify-lab406
+      - run: rustc --edition=2024 scripts/verify-lab407.rs -o /tmp/verify-lab407
+      - run: python3 scripts/verify-lab407.py /tmp/verify-lab407
       - uses: actions/upload-artifact@v4
         with:
           name: AVCDEC-Lab-Fixtures
@@ -42,10 +43,10 @@ jobs:
       - name: Compile offline VPK
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "406"
+          GREEN_VITA_BUILD: "407"
         run: cargo vita build vpk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-AVCDEC-Lab-406
+          name: GreenVita-AVCDEC-Lab-407
           path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
           if-no-files-found: error

@@ -32,9 +32,9 @@ pub(crate) fn pad(data:&mut Vec<u8>,padding:usize)->Result<u32,&'static str>{
 // Filler data NAL type 12 (nal_ref_idc=0). Legal suffix after VCL,
 // FF bytes followed by RBSP stop bit. Never modify coded picture bytes.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Payload{Original,Minimum(usize),SplitMinimum(usize),Fixed(usize),StartupMinimum(usize),FourByte}
+pub(crate) enum Payload{Original,Minimum(usize),SplitMinimum(usize),Fixed(usize),StartupMinimum(usize),FourByte,PrefixMinimum(usize),Adaptive}
 impl Payload{
-    pub fn label(self)->String{match self{Self::Original=>"original".into(),Self::Minimum(n)=>format!("min{n}"),Self::SplitMinimum(n)=>format!("split_min{n}"),Self::Fixed(n)=>format!("extra{n}"),Self::StartupMinimum(n)=>format!("first16_min{n}"),Self::FourByte=>"four_byte_prefix".into()}}
+    pub fn label(self)->String{match self{Self::Original=>"original".into(),Self::Minimum(n)=>format!("min{n}"),Self::SplitMinimum(n)=>format!("split_min{n}"),Self::Fixed(n)=>format!("extra{n}"),Self::StartupMinimum(n)=>format!("first16_min{n}"),Self::FourByte=>"four_byte_prefix".into(),Self::PrefixMinimum(n)=>format!("pre_vcl_min{n}"),Self::Adaptive=>"small4096_large2048".into()}}
 }
 fn filler(out:&mut Vec<u8>,total:usize)->Result<(),&'static str>{
     if !(6..=8192).contains(&total){return Err("filler size");}
@@ -57,6 +57,25 @@ pub(crate) fn prepare(source:&[u8],aud:Aud,payload:Payload,index:usize)->Result<
         Payload::Original=>{},
         Payload::FourByte=>out=normalize_prefixes(&out)?,
         Payload::Fixed(n)=>filler(&mut out,n)?,
+        Payload::Adaptive=>{
+            let n:usize=if source.len()<256{4096}else{2048};
+            if out.len()<n{let extra=(n-out.len()).max(6);filler(&mut out,extra)?;}
+        }
+        Payload::PrefixMinimum(n)=>{
+            // Filler before first VCL (after AUD/SPS/PPS/SEI). Validated in
+            // software CI; device test is experimental and isolated.
+            if !(128..=8192).contains(&n){return Err("minimum size");}
+            if out.len()<n{
+                let mut from=0;let mut offset=None;
+                while let Some((b,p))=start(&out,from){
+                    if out.get(p).is_some_and(|v|matches!(v&31,1|5)){offset=Some(b);break;}
+                    from=p;
+                }
+                let b=offset.ok_or("no VCL for prefix filler")?;
+                let mut nal=Vec::new();filler(&mut nal,(n-out.len()).max(6))?;
+                out.splice(b..b,nal);
+            }
+        }
         Payload::Minimum(n)|Payload::SplitMinimum(n)|Payload::StartupMinimum(n)=>{
             if !(128..=8192).contains(&n){return Err("minimum size");}
             if matches!(payload,Payload::StartupMinimum(_))&&index>=16{return Ok(out);}
@@ -72,7 +91,7 @@ pub(crate) fn prepare(source:&[u8],aud:Aud,payload:Payload,index:usize)->Result<
     Ok(out)
 }
 // Shared list used by the device harness and the host software verification.
-pub(crate) const VARIANTS:[(&str,Aud,Payload);15]=[
+pub(crate) const VARIANTS:[(&str,Aud,Payload);21]=[
     ("F128",Aud::Original,Payload::Minimum(128)),
     ("F256",Aud::Original,Payload::Minimum(256)),
     ("F512",Aud::Original,Payload::Minimum(512)),
@@ -88,6 +107,12 @@ pub(crate) const VARIANTS:[(&str,Aud,Payload);15]=[
     ("AUD_IP",Aud::InsertIp,Payload::Original),
     ("PREFIX4",Aud::Original,Payload::FourByte),
     ("AUD_IP_F2048",Aud::InsertIp,Payload::Minimum(2048)),
+    ("AUD_F1024",Aud::Insert,Payload::Minimum(1024)),
+    ("AUD_F4096",Aud::Insert,Payload::Minimum(4096)),
+    ("AUD_SPLIT2048",Aud::Insert,Payload::SplitMinimum(2048)),
+    ("AUD_START16",Aud::Insert,Payload::StartupMinimum(2048)),
+    ("AUD_PREFIX2048",Aud::Insert,Payload::PrefixMinimum(2048)),
+    ("AUD_ADAPTIVE",Aud::Insert,Payload::Adaptive),
 ];
 #[cfg(test)]mod tests{
     use super::*;
@@ -119,6 +144,12 @@ pub(crate) const VARIANTS:[(&str,Aud,Payload);15]=[
         assert_eq!(prepare(&a,Aud::Original,Payload::Fixed(512),0).unwrap().len(),a.len()+512);
         assert_eq!(prepare(&a,Aud::InsertIp,Payload::Original,0).unwrap()[5],0x30);
         assert_eq!(prepare(&[0,0,1,0x61,0x80],Aud::Original,Payload::FourByte,0).unwrap(),a);
+    }
+    #[test]fn new_filler_variants(){
+        let a=[0,0,0,1,0x61,0x80];
+        let b=prepare(&a,Aud::Insert,Payload::PrefixMinimum(2048),0).unwrap();
+        assert_eq!(b.len(),2048);assert_eq!(&b[..6],&[0,0,0,1,9,0xf0]);assert_eq!(&b[6..11],&[0,0,0,1,12]);assert_eq!(&b[b.len()-a.len()..],&a);
+        assert_eq!(prepare(&a,Aud::Insert,Payload::Adaptive,0).unwrap().len(),4096);
     }
     #[test]fn malformed(){assert!(transform(&[],Aud::Insert).is_err());assert!(transform(&[0,0,1],Aud::Remove).is_err());assert!(transform(&[0,0,1,0x80],Aud::Insert).is_err());}
 }
