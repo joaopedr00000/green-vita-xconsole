@@ -145,6 +145,7 @@ impl App {
                 }
                 let regions = cloud.regions.clone();
                 self.service.api.config.cloud = cloud;
+                self.service.api.apply_home_region(self.settings.preferred_cloud_region.as_deref());
                 self.service.api.config.cloud_f2p = credentials.cloud_f2p;
                 self.service.api.config.console_cloud = credentials.console_cloud;
                 self.service.auth = auth;
@@ -222,6 +223,10 @@ impl App {
         match poll_job(job).await {
             PollJob::Pending(job) => self.state = AppState::LoadingConsoles(job),
             PollJob::Done(Ok(response)) => {
+                if let Some(host)=response.resolved_home_host{
+                    let home=&mut self.service.api.config.home;
+                    if host==home.default_host||home.regions.iter().any(|r|r.host==host){home.host=host;}
+                }
                 self.service.consoles = response.results;
                 self.set_state(AppState::ConsoleList { selected: 0 });
             }

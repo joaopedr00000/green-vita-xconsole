@@ -382,6 +382,7 @@ impl App {
                     self.settings.preferred_cloud_region = region.clone();
                     self.service.api.config.cloud.host = region.unwrap_or_else(||
                         self.service.api.config.cloud.default_host.clone());
+                    self.service.api.apply_home_region(self.settings.preferred_cloud_region.as_deref());
                     self.settings.save();
                     self.service.refresh_xcloud_catalog_backend();
                 }

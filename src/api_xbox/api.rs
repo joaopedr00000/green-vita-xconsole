@@ -68,6 +68,8 @@ impl StreamKind {
 #[serde(rename_all = "camelCase")]
 pub struct ConsolesResponse {
     pub results: Vec<Console>,
+    #[serde(skip)]
+    pub(crate) resolved_home_host: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -109,8 +111,27 @@ impl ApiClient {
         }
     }
 
+    /// Reapply only an explicitly selected cloud region which xHome itself advertises.
+    /// Auto or no matching home endpoint means use the service's own default.
+    pub(crate) fn apply_home_region(&mut self,preferred:Option<&str>){
+        let home=&mut self.config.home;
+        home.host=preferred.and_then(|h|super::region::matching_home(h,home.regions.iter().map(|r|r.host.as_str()))).map(str::to_owned).unwrap_or_else(||home.default_host.clone());
+        crate::diagnostics::step("home_region",if home.host==home.default_host{"SERVICE_DEFAULT"}else{"MATCHED_ADVERTISED_REGION"});
+    }
+
     pub async fn get_consoles(&self) -> Result<ConsolesResponse> {
-        self.get_json(StreamKind::Home, "/v6/servers/home").await
+        let home=&self.config.home;
+        let selected:Result<ConsolesResponse>=self.get_json(StreamKind::Home,"/v6/servers/home").await;
+        // Read-only discovery can safely retry the account's own xHome default
+        // when a selected region does not list consoles or refuses the request.
+        // Carry the actual host back to the app so play/state/SDP use it too.
+        if home.host!=home.default_host&&!home.default_host.is_empty()&&selected.as_ref().is_ok_and(|r|!r.results.is_empty())==false{
+            let mut fallback=home.clone();fallback.host=home.default_host.clone();
+            crate::diagnostics::step("home_region","CONSOLE_LIST_DEFAULT_FALLBACK");
+            let mut r:ConsolesResponse=self.request_json(&fallback,Method::GET,"/v6/servers/home",None).await?;
+            r.resolved_home_host=Some(fallback.host);return Ok(r);
+        }
+        let mut r=selected?;r.resolved_home_host=Some(home.host.clone());Ok(r)
     }
 
     pub async fn get_titles(&self) -> Result<Value> {

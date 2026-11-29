@@ -161,7 +161,7 @@ impl Stream {
                 "unreliableinput": { "minVersion": 9, "maxVersion": 9 },
             },
         });
-        let _: Value = self
+        let ack: Value = self
             .api_client
             .request_json(
                 &self.credentials,
@@ -170,12 +170,14 @@ impl Stream {
                 Some(&body),
             )
             .await?;
+        check_exchange_error(&ack).context("SDP offer rejected")?;
         let response = self.wait_for_sdp_response().await?;
-        check_exchange_error(&response)?;
         extract_answer_sdp(&response)
     }
 
     pub async fn wait_for_sdp_response(&self) -> Result<Value> {
+        let mut logged_pending=false;
+        let deadline=tokio::time::Instant::now()+Duration::from_secs(40);
         loop {
             let value: Value = self
                 .api_client
@@ -186,9 +188,10 @@ impl Stream {
                     None,
                 )
                 .await?;
-            if value.get("status").and_then(Value::as_u64) != Some(204) {
-                return Ok(value);
-            }
+            check_exchange_error(&value).context("SDP answer rejected")?;
+            if !super::exchange::pending(&value){return Ok(value);}
+            if !logged_pending{crate::diagnostics::step("rtc_sdp","PENDING_EMPTY_ERROR_ENVELOPE");logged_pending=true;}
+            if tokio::time::Instant::now()>=deadline{crate::diagnostics::step("rtc_sdp","TIMEOUT_WAITING_ANSWER");anyhow::bail!("timed out waiting for SDP answer");}
             sleep(Duration::from_millis(500)).await;
         }
     }
@@ -223,10 +226,8 @@ impl Stream {
                 None,
             )
             .await?;
-        if value.get("status").and_then(Value::as_u64) == Some(204) {
-            return Ok(None);
-        }
-        check_exchange_error(&value)?;
+        check_exchange_error(&value).context("ICE candidate polling rejected")?;
+        if super::exchange::pending(&value){return Ok(None);}
         Ok(Some(extract_remote_candidates(&value)))
     }
 
@@ -265,21 +266,19 @@ impl Stream {
 }
 
 fn check_exchange_error(value: &Value) -> Result<()> {
-    if let Some(error_details) = value.get("errorDetails").filter(|v| !v.is_null()) {
-        anyhow::bail!("xCloud exchange failed: {error_details}");
+    if super::exchange::has_error(value){
+        let code=value.get("errorDetails").and_then(|e|e.get("code").or_else(||e.get("errorCode"))).and_then(Value::as_str).unwrap_or("");
+        let reason=crate::diagnostics::error_code(code);
+        crate::diagnostics::step("rtc_exchange",reason);
+        anyhow::bail!("Xbox signaling exchange failed: {reason}");
     }
     Ok(())
 }
 
 fn extract_answer_sdp(response: &Value) -> Result<String> {
-    response
-        .get("exchangeResponse")
-        .and_then(Value::as_str)
-        .and_then(|exchange| serde_json::from_str::<Value>(exchange).ok())
-        .and_then(|parsed| parsed.get("sdp").and_then(Value::as_str).map(str::to_owned))
-        .with_context(|| {
-            format!("xCloud SDP answer response was missing an SDP payload: {response}")
-        })
+    super::exchange::payload(response)
+        .and_then(|parsed| parsed.get("sdp").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).map(str::to_owned))
+        .context("Xbox SDP answer response missing valid SDP payload")
 }
 
 fn serialize_local_candidate(candidate: &RTCIceCandidateInit) -> String {
@@ -301,12 +300,7 @@ fn serialize_local_candidate(candidate: &RTCIceCandidateInit) -> String {
 }
 
 fn extract_remote_candidates(response: &Value) -> Vec<RTCIceCandidateInit> {
-    let Some(exchange) = response.get("exchangeResponse").and_then(Value::as_str) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(exchange) else {
-        return Vec::new();
-    };
+    let Some(parsed)=super::exchange::payload(response) else{return Vec::new();};
     let candidates = parsed
         .as_array()
         .or_else(|| parsed.get("candidates").and_then(Value::as_array));

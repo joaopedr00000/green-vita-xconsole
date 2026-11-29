@@ -92,7 +92,7 @@ impl App {
     pub(in crate::app) fn start_stream_for_target(&mut self, target: StreamStartTarget) {
         // A deliberate user launch resets the bounded reconnect budget.
         self.auto_reconnect_used = false;
-        crate::diagnostics::step("game_launch", "CLOUD_SESSION_REQUESTED");
+        crate::diagnostics::step("game_launch", if target.kind==StreamKind::Home{"HOME_SESSION_REQUESTED"}else{"CLOUD_SESSION_REQUESTED"});
         if let Some(game_id) = target.game_id.as_deref() {
             if let Some(game) = self.service.titles.iter().find(|game| game.id == game_id) {
                 crate::diagnostics::allowed_devices(&game.allowed_device_types);

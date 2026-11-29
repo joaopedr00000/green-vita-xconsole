@@ -15,7 +15,7 @@ pub(crate) fn init(){
         let root="ux0:data/xcloud-rust";let _=std::fs::create_dir_all(root);let epoch=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         let path=format!("{root}/connection-status-legacy-018-{epoch}.txt");
         let Ok(mut f)=std::fs::OpenOptions::new().create_new(true).write(true).open(path)else{return;};
-        let _=writeln!(f,"GreenVita 0.3.6 | engine=LEGACY | upstream_version=0.1.8 | stream_base=ae2625d295b4fba005a769b1309fd70dcd6cb63f | binary_commit={} | epoch={epoch} | pts_identity=UNVERIFIED",option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"));
+        let _=writeln!(f,"GreenVita 0.3.7-beta.1 | engine=LEGACY | upstream_version=0.1.8 | stream_base=ae2625d295b4fba005a769b1309fd70dcd6cb63f | binary_commit={} | epoch={epoch} | pts_identity=UNVERIFIED",option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"));
         let started=Instant::now();for i in 0..2048{let Ok(s)=rx.recv()else{break;};let _=writeln!(f,"{i} +{}ms dropped={} {s}",started.elapsed().as_millis(),DROPPED.load(Ordering::Relaxed));let _=f.flush();}
     }).ok().map(|_|tx)});
 }
