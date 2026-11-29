@@ -1,7 +1,7 @@
 //! Lossless Annex-B AU transformations. No SPS/PPS/slice rewriting.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Aud{Original,Insert,Remove}
-impl Aud{pub fn label(self)->&'static str{match self{Self::Original=>"ORIGINAL",Self::Insert=>"INSERT_AUD",Self::Remove=>"REMOVE_AUD"}}}
+pub(crate) enum Aud{Original,Insert,Remove,InsertIp}
+impl Aud{pub fn label(self)->&'static str{match self{Self::Original=>"ORIGINAL",Self::Insert=>"INSERT_AUD",Self::Remove=>"REMOVE_AUD",Self::InsertIp=>"INSERT_AUD_IP"}}}
 fn start(d:&[u8],from:usize)->Option<(usize,usize)>{
     for i in from..d.len(){if d[i..].starts_with(&[0,0,0,1]){return Some((i,i+4));}if d[i..].starts_with(&[0,0,1]){return Some((i,i+3));}}None
 }
@@ -12,7 +12,7 @@ pub(crate) fn transform(source:&[u8],aud:Aud)->Result<Vec<u8>,&'static str>{
     let mut begin=0usize;let mut out=Vec::with_capacity(source.len()+6);
     // primary_pic_type=7 permits all slice types; rbsp_stop_one_bit follows.
     // Exactly one AUD before all other NAL units. Preserve every non-AUD byte.
-    if aud==Aud::Insert{out.extend_from_slice(&[0,0,0,1,9,0xf0]);}
+    if aud==Aud::Insert||aud==Aud::InsertIp{out.extend_from_slice(&[0,0,0,1,9,if aud==Aud::InsertIp{0x30}else{0xf0}]);}
     loop{
         let next=start(source,nal);
         let end=next.map_or(source.len(),|x|x.0);
@@ -29,6 +29,66 @@ pub(crate) fn pad(data:&mut Vec<u8>,padding:usize)->Result<u32,&'static str>{
     data.try_reserve(padding).map_err(|_|"padding allocation")?;
     data.resize(n+padding,0);Ok(n as u32)
 }
+// Filler data NAL type 12 (nal_ref_idc=0). Legal suffix after VCL,
+// FF bytes followed by RBSP stop bit. Never modify coded picture bytes.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Payload{Original,Minimum(usize),SplitMinimum(usize),Fixed(usize),StartupMinimum(usize),FourByte}
+impl Payload{
+    pub fn label(self)->String{match self{Self::Original=>"original".into(),Self::Minimum(n)=>format!("min{n}"),Self::SplitMinimum(n)=>format!("split_min{n}"),Self::Fixed(n)=>format!("extra{n}"),Self::StartupMinimum(n)=>format!("first16_min{n}"),Self::FourByte=>"four_byte_prefix".into()}}
+}
+fn filler(out:&mut Vec<u8>,total:usize)->Result<(),&'static str>{
+    if !(6..=8192).contains(&total){return Err("filler size");}
+    out.try_reserve(total).map_err(|_|"filler allocation")?;
+    out.extend_from_slice(&[0,0,0,1,12]);
+    out.resize(out.len()+total-6,0xff);out.push(0x80);Ok(())
+}
+fn normalize_prefixes(d:&[u8])->Result<Vec<u8>,&'static str>{
+    let Some((0,mut n))=start(d,0)else{return Err("missing Annex B prefix");};
+    let mut out=Vec::with_capacity(d.len()+32);
+    loop{let next=start(d,n);let end=next.map_or(d.len(),|x|x.0);
+        if n>=end||d[n]&0x80!=0{return Err("invalid NAL");}
+        out.extend_from_slice(&[0,0,0,1]);out.extend_from_slice(&d[n..end]);
+        match next{Some((_,p))=>n=p,None=>break}
+    }Ok(out)
+}
+pub(crate) fn prepare(source:&[u8],aud:Aud,payload:Payload,index:usize)->Result<Vec<u8>,&'static str>{
+    let mut out=transform(source,aud)?;
+    match payload{
+        Payload::Original=>{},
+        Payload::FourByte=>out=normalize_prefixes(&out)?,
+        Payload::Fixed(n)=>filler(&mut out,n)?,
+        Payload::Minimum(n)|Payload::SplitMinimum(n)|Payload::StartupMinimum(n)=>{
+            if !(128..=8192).contains(&n){return Err("minimum size");}
+            if matches!(payload,Payload::StartupMinimum(_))&&index>=16{return Ok(out);}
+            let mut remaining=n.saturating_sub(out.len());
+            if remaining>0{
+                if matches!(payload,Payload::SplitMinimum(_)){
+                    while remaining>128{filler(&mut out,128)?;remaining-=128;}
+                }
+                filler(&mut out,remaining.max(6))?;
+            }
+        }
+    }
+    Ok(out)
+}
+// Shared list used by the device harness and the host software verification.
+pub(crate) const VARIANTS:[(&str,Aud,Payload);15]=[
+    ("F128",Aud::Original,Payload::Minimum(128)),
+    ("F256",Aud::Original,Payload::Minimum(256)),
+    ("F512",Aud::Original,Payload::Minimum(512)),
+    ("F1024",Aud::Original,Payload::Minimum(1024)),
+    ("F2048",Aud::Original,Payload::Minimum(2048)),
+    ("F4096",Aud::Original,Payload::Minimum(4096)),
+    ("F8192",Aud::Original,Payload::Minimum(8192)),
+    ("SPLIT2048",Aud::Original,Payload::SplitMinimum(2048)),
+    ("EXTRA512",Aud::Original,Payload::Fixed(512)),
+    ("START16_F2048",Aud::Original,Payload::StartupMinimum(2048)),
+    ("AUD_F2048",Aud::Insert,Payload::Minimum(2048)),
+    ("AUD_F8192",Aud::Insert,Payload::Minimum(8192)),
+    ("AUD_IP",Aud::InsertIp,Payload::Original),
+    ("PREFIX4",Aud::Original,Payload::FourByte),
+    ("AUD_IP_F2048",Aud::InsertIp,Payload::Minimum(2048)),
+];
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn aud_round_trip(){
@@ -43,6 +103,22 @@ pub(crate) fn pad(data:&mut Vec<u8>,padding:usize)->Result<u32,&'static str>{
     #[test]fn padding_never_changes_es_size(){
         for p in [64,128,256]{let mut a=vec![1,2,3];assert_eq!(pad(&mut a,p),Ok(3));assert_eq!(&a[..3],&[1,2,3]);assert_eq!(a.len(),3+p);assert!(a[3..].iter().all(|&b|b==0));}
         assert!(pad(&mut vec![],64).is_err());assert!(pad(&mut vec![1],0).is_err());
+    }
+    #[test]fn filler_integrity(){
+        let a=[0,0,0,1,0x61,0x80];
+        for n in [128,256,512,1024,2048,4096,8192]{
+            let b=prepare(&a,Aud::Original,Payload::Minimum(n),0).unwrap();
+            assert_eq!(b.len(),n);assert_eq!(&b[..a.len()],&a);
+            assert_eq!(&b[a.len()..a.len()+5],&[0,0,0,1,12]);
+            assert!(b[a.len()+5..n-1].iter().all(|&x|x==0xff));assert_eq!(b[n-1],0x80);
+        }
+        let b=prepare(&a,Aud::Original,Payload::SplitMinimum(2048),0).unwrap();
+        assert_eq!(b.len(),2048);
+        assert_eq!(&b[..a.len()],&a);
+        assert_eq!(prepare(&a,Aud::Original,Payload::StartupMinimum(2048),16).unwrap(),a);
+        assert_eq!(prepare(&a,Aud::Original,Payload::Fixed(512),0).unwrap().len(),a.len()+512);
+        assert_eq!(prepare(&a,Aud::InsertIp,Payload::Original,0).unwrap()[5],0x30);
+        assert_eq!(prepare(&[0,0,1,0x61,0x80],Aud::Original,Payload::FourByte,0).unwrap(),a);
     }
     #[test]fn malformed(){assert!(transform(&[],Aud::Insert).is_err());assert!(transform(&[0,0,1],Aud::Remove).is_err());assert!(transform(&[0,0,1,0x80],Aud::Insert).is_err());}
 }

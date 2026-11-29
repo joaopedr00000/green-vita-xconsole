@@ -35,4 +35,4 @@ impl Drop for PerformanceMode{fn drop(&mut self){#[cfg(target_os="vita")]apply(s
 
 pub(crate) fn decoder_name()->&'static str{"Public"}
 
-pub(crate) fn build_id()->&'static str{option_env!("GREEN_VITA_BUILD").unwrap_or("405-local")}
+pub(crate) fn build_id()->&'static str{option_env!("GREEN_VITA_BUILD").unwrap_or("406-local")}

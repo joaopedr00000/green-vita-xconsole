@@ -1,4 +1,4 @@
-name: Build GreenVita AVCDEC Offline Lab 405
+name: Build GreenVita AVCDEC Offline Lab 406
 on:
   push:
     branches: [vita-avcdec-offline-lab]
@@ -19,6 +19,8 @@ jobs:
       - run: rustc --edition=2024 --test src/streaming/video/lab_schedule.rs -o /tmp/lab-schedule-tests && /tmp/lab-schedule-tests
       - run: rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/lab-timing-tests && /tmp/lab-timing-tests
       - run: rustc --edition=2024 --test src/streaming/video/lab_transform.rs -o /tmp/lab-transform-tests && /tmp/lab-transform-tests
+      - run: rustc --edition=2024 scripts/verify-lab406.rs -o /tmp/verify-lab406
+      - run: python3 scripts/verify-lab406.py /tmp/verify-lab406
       - uses: actions/upload-artifact@v4
         with:
           name: AVCDEC-Lab-Fixtures
@@ -40,10 +42,10 @@ jobs:
       - name: Compile offline VPK
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "405"
+          GREEN_VITA_BUILD: "406"
         run: cargo vita build vpk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-AVCDEC-Lab-405
+          name: GreenVita-AVCDEC-Lab-406
           path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
           if-no-files-found: error
