@@ -1,0 +1,53 @@
+name: One-time reviewed Actions cleanup
+on:
+  push:
+    branches: ['maintenance/actions-cleanup-20261129-b']
+    paths: ['.github/workflows/actions-cleanup-once.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cleanup:
+    if: github.repository == 'joaopedr00000/green-vita-xconsole' && github.event.before == 'd5dc8b5f95536204fa67593720395fad994ffe61'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Remove reviewed obsolete runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATES: '[{"id":46197031435,"sha":"239c150d846510bb79e03bf568785dedf9155882","c":"success","allowArtifact":true},{"id":46163130805,"sha":"f7c14d3c1273588cc375ab489a815f11ed80b1f4","c":"success","allowArtifact":true}]'
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          repo = os.environ['GITHUB_REPOSITORY']
+          def api(path, *args):
+              return subprocess.check_output(['gh','api',path,*args],text=True)
+          tags = {t['commit']['sha'] for page in json.loads(api(f'repos/{repo}/tags?per_page=100','--paginate','--slurp')) for t in page}
+          removed = skipped = failed = 0
+          for c in json.loads(os.environ['CANDIDATES']):
+              i = c['id']
+              if str(i) == os.environ['GITHUB_RUN_ID'] or c['sha'] in tags:
+                  skipped += 1
+                  continue
+              endpoint = f'repos/{repo}/actions/runs/{i}'
+              try:
+                  r = json.loads(api(endpoint))
+                  if (r['status'],r['head_sha'],r['conclusion']) != ('completed',c['sha'],c['c']):
+                      skipped += 1
+                      continue
+                  if c['c'] == 'success' and not c['allowArtifact']:
+                      if json.loads(api(endpoint+'/artifacts?per_page=1'))['total_count']:
+                          skipped += 1
+                          continue
+                  api(endpoint,'-X','DELETE','--silent')
+                  removed += 1
+                  print(f'Deleted {i} ({c["c"]})',flush=True)
+              except Exception as e:
+                  failed += 1
+                  print(f'Could not delete {i}: {e}',flush=True)
+          summary = f'Removed: {removed}\nSkipped: {skipped}\nFailed: {failed}\n'
+          print(summary)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write(summary)
+          raise SystemExit(bool(failed))
+          PY
