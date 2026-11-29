@@ -38,7 +38,7 @@ ui=ui.replace('if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automát
 a=ui.index("                if app.settings_category==5{")
 b=ui.index("                if app.settings_category==7",a)
 ui=ui[:a]+'                if app.settings_category==5{ui.small(if pt{"Volte ao modo moderno para atualizar."}else{"Return to modern mode to update."});}\n'+ui[b:]
-ui=ui.replace('env!("CARGO_PKG_VERSION")','"0.3.6 Beta 1 · Legacy 0.1.8"')
+ui=ui.replace('env!("CARGO_PKG_VERSION")','"0.3.6 Beta 2 · Legacy 0.1.8"')
 ui=ui.replace("Modo Moderno · original 0.1.8 incluído no mesmo VPK. Encerre o jogo antes de reiniciar.","Modo Legacy · GreenVita original 0.1.8. Desative a opção para retornar ao Moderno.").replace("Modern mode · original 0.1.8 bundled in the same VPK. End the stream before restarting.","Legacy mode · original GreenVita 0.1.8. Turn off to return to Modern.")
 ui=ui.replace('                if app.settings_category==6{ui.small(i18n.text("settings-wifi-turbo-hint"));}','')
 labels='''fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{

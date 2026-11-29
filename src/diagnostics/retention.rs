@@ -9,6 +9,7 @@ fn valid_build(id:&str)->bool{
 fn obsolete(name:&str,current:&str)->bool{
     if !valid_build(current){return false;}
     let name=name.strip_suffix(".previous").unwrap_or(name);
+    let name=name.strip_suffix(".boot").unwrap_or(name);
     if name=="connection-status.txt"{return true;}
     let Some(id)=name.strip_prefix("connection-status-b").and_then(|s|s.strip_suffix(".txt"))else{return false;};
     valid_build(id)&&id!=current

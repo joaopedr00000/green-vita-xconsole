@@ -114,6 +114,16 @@ pub(crate) fn initialize() {
             use std::io::Write;
             let path=format!("{DIR}/connection-status-b{}.txt",crate::experimental::build_id());
             let previous=format!("{path}.previous");
+            // Keep the most recent previous boot's two segments so switching
+            // Legacy/Modern does not destroy the stream test we just recorded.
+            let boot=format!("{path}.boot");
+            let boot_previous=format!("{path}.boot.previous");
+            for (src,dst) in [(&previous,&boot_previous),(&path,&boot)]{
+                if std::path::Path::new(src).is_file(){
+                    let _=std::fs::remove_file(dst);
+                    if std::fs::rename(src,dst).is_err(){eprintln!("could not archive previous diagnostic segment");}
+                }
+            }
             let mut sequence = 0u64;
             let mut segment_count = 0usize;
             let mut initialized=false;
@@ -137,7 +147,7 @@ pub(crate) fn initialize() {
                             std::fs::OpenOptions::new().create(true).append(true).open(&path)
                         }else{std::fs::File::create(&path)};
                         if let Ok(mut out)=opened{
-                            if initialized || writeln!(out,"GreenVita {} | build {} | engine=MODERN | stream_base=35984d23ae6a30b723db4807041ebf48c09c7092 | binary_commit={} | UTC epoch {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch).is_ok(){
+                            if initialized || writeln!(out,"GreenVita {} | build {} | engine=MODERN | profile=B406_AUD_MIN2048_CDRAM_544 | stream_base=35984d23ae6a30b723db4807041ebf48c09c7092 | binary_commit={} | UTC epoch {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch).is_ok(){
                                 initialized=true;file=Some(out);
                             }
                         }
@@ -246,3 +256,5 @@ pub(crate) fn decoder_clocks(c:[i32;4]){write_record("decoder_clocks",&format!("
 pub(crate) fn decoder_calls_by_result(s:&crate::streaming::video::timing::CallStats){let a=&s.picture;let b=&s.empty;write_record("decoder_call_classes",&format!("picture_n={} picture_avg_us={} picture_max_us={} picture_over_16ms={} empty_n={} empty_avg_us={} empty_max_us={} empty_over_16ms={}",a.n,a.avg(),a.max,a.slow,b.n,b.avg(),b.max,b.slow));}
 
 pub(crate) fn decoder_pacing_window(s:&crate::streaming::video::timing::PaceStats,period:u64){write_record("decoder_pacing",&format!("feed_period_us={period} floor_us={} intervals={} min_gap_us={} avg_gap_us={} short_gaps={} paced_calls={} wait_avg_us={} wait_max_us={}",crate::streaming::video::timing::feed_floor_us(period),s.intervals,s.min_gap,s.gap_sum/s.intervals.max(1),s.short,s.waited,s.wait_sum/s.waited.max(1),s.wait_max));}
+
+pub(crate) fn decoder_au_window(applied:u64,bypassed:u64,disabled:u64,input:u64,es:u64,prep:u64,max:u64){write_record("decoder_au_normalization",&format!("applied={applied} bypassed={bypassed} disabled={disabled} input_bytes={input} es_bytes={es} added_bytes={} prep_avg_us={} prep_max_us={max}",es.saturating_sub(input),prep/(applied+bypassed).max(1)));}

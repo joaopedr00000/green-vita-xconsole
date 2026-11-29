@@ -89,9 +89,8 @@ pub struct PublicDecoder {
 
 impl PublicDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
-        release_reserved_decoder_cdram();
         let mut last=None;
-        for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,true),(AVCDEC_NUM_REF_FRAMES,false)]{
+        for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,false),(AVCDEC_NUM_REF_FRAMES,true)]{
             match Self::try_new(config,refs,phy){
                 Ok(d)=>return Ok(d),
                 Err(e)=>{
@@ -101,6 +100,7 @@ impl PublicDecoder {
                 }
             }
         }
+        release_reserved_decoder_cdram();
         Err(last.expect("two attempts"))
     }
     fn try_new(config: DecoderConfig,refs:u32,phy:bool) -> Result<Self> {
@@ -122,6 +122,8 @@ impl PublicDecoder {
                 bail!("sceAvcdecQueryDecoderMemSize failed: {ret:#x}");
             }
             if decoder_info.frameMemSize==0{bail!("AVCDEC returned zero frame memory");}
+            // Match the successful B405/B406 reservation ordering.
+            release_reserved_decoder_cdram();
             let frame_memory=if phy{CdramBlock::allocate_phycont("xcloud_hw_video_phy",decoder_info.frameMemSize)?}
                 else{CdramBlock::allocate("xcloud_hw_video_frame",decoder_info.frameMemSize)?};
             let mut decoder_control = SceAvcdecCtrl {
@@ -278,16 +280,23 @@ pub struct HwVideoDecoder {
     call_total_us:u64,call_max_us:u64,frame_lag_sum:u64,frame_lag_max:u64,matched:u64,wait_sum_us:u64,
     started:Instant,last_report:Instant,last_generation:Option<u64>,last_lag:Option<u64>,
     ever_output:bool,
+    normalize_au:bool, au_stats:AuStats,
 }
+#[derive(Default)]
+struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u64,prep_us:u64,prep_max_us:u64}
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
-        crate::diagnostics::step("lab_decoder","PUBLIC");
+        crate::diagnostics::step("lab_decoder","PUBLIC_B406");
+        let normalize_au=!std::path::Path::new("ux0:data/xcloud-rust/b362-original-au").exists();
+        crate::diagnostics::step("au_normalization",if normalize_au{"AUD_MIN2048_ENABLED"}else{"DISABLED_BY_MARKER"});
         Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false})
+            ever_output:false,normalize_au,au_stats:Default::default()})
     }
+    pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
+    pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
     pub(super) fn feed_wait_us(&self,period:u64)->u64{
         self.last_submit.map_or(0,|at|super::timing::startup_floor_us(period,self.seq).saturating_sub(at.elapsed().as_micros() as u64))
@@ -302,6 +311,17 @@ impl HwVideoDecoder {
         let gap_us=self.last_submit.replace(started).map_or(0,|v|started.saturating_duration_since(v).as_micros() as u64);
         self.pacing.record(gap_us,feed_period_us,paced_wait_us);
         let bytes=data.len();
+        self.au_stats.input_bytes+=bytes as u64;
+        if self.normalize_au{
+            let prep=Instant::now();
+            match super::au_normalize::normalize(data){
+                super::au_normalize::Normalized::Applied=>self.au_stats.applied+=1,
+                super::au_normalize::Normalized::Bypassed=>self.au_stats.bypassed+=1,
+            }
+            let elapsed=prep.elapsed().as_micros() as u64;
+            self.au_stats.prep_us+=elapsed;self.au_stats.prep_max_us=self.au_stats.prep_max_us.max(elapsed);
+        }else{self.au_stats.disabled+=1;}
+        self.au_stats.es_bytes+=data.len() as u64;
         let returned=self.backend.decode(data,target,pts)?;
         let call_us=started.elapsed().as_micros() as u64;
         self.calls_by_result.record(returned.is_some(),call_us);
@@ -357,6 +377,9 @@ impl HwVideoDecoder {
             crate::diagnostics::decoder_cadence_window(self.period_us,self.over_budget,self.matched,self.empty_vcl,self.empty_other);
             crate::diagnostics::decoder_calls_by_result(&self.calls_by_result);
             crate::diagnostics::decoder_pacing_window(&self.pacing,feed_period_us);
+            let a=&self.au_stats;
+            crate::diagnostics::decoder_au_window(a.applied,a.bypassed,a.disabled,a.input_bytes,a.es_bytes,a.prep_us,a.prep_max_us);
+            self.au_stats=Default::default();
             self.pacing=Default::default();
             self.calls_by_result=Default::default();
             self.over_budget=0;self.empty_vcl=0;self.empty_other=0;

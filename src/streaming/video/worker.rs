@@ -164,6 +164,7 @@ fn run_decode_loop(
     config: DecoderConfig,
     direct_output: Arc<DirectVideoOutput>,
 ) {
+    let mut au_enabled=initial_decoder.au_normalization_enabled();
     let mut decoder = Some(initial_decoder);
 
 
@@ -181,6 +182,7 @@ fn run_decode_loop(
                 metrics::QUEUE_DEPTH.store(access_units.len() as u64,Ordering::Relaxed);
                 decode_queued_access_unit(
                     &mut decoder,
+                    &mut au_enabled,
                     config,
                     &generation,
                     &primed_generation,
@@ -197,6 +199,7 @@ fn run_decode_loop(
 
 fn decode_queued_access_unit(
     decoder: &mut Option<HwVideoDecoder>,
+    au_enabled:&mut bool,
     config: DecoderConfig,
     generation: &AtomicU64,
     primed_generation:&AtomicU64,
@@ -237,7 +240,10 @@ fn decode_queued_access_unit(
     if decoder.is_none() {
         if !access_unit.clean_idr {return;}
         match HwVideoDecoder::new(config) {
-            Ok(new_decoder) => *decoder = Some(new_decoder),
+            Ok(mut new_decoder) => {
+                if !*au_enabled{new_decoder.disable_au_normalization();}
+                *decoder=Some(new_decoder);
+            },
             Err(error) => {
                 publish_result(
                     latest_result,
@@ -276,10 +282,12 @@ fn decode_queued_access_unit(
         }
         Ok(Ok(_)) => {}
         Ok(Err(error)) => {
+            if *au_enabled{*au_enabled=false;crate::diagnostics::step("au_normalization","DISABLED_AFTER_DECODE_ERROR_WAIT_CLEAN_IDR");}
             *decoder = None;
             publish_result(latest_result, result_ready, Err(error.to_string()));
         }
         Err(_) => {
+            if *au_enabled{*au_enabled=false;crate::diagnostics::step("au_normalization","DISABLED_AFTER_PANIC_WAIT_CLEAN_IDR");}
             eprintln!("H264 decoder panicked; recreating decoder on next frame");
             *decoder = None;
             publish_result(

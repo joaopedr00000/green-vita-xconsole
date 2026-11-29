@@ -1,4 +1,5 @@
 mod decoder;
+mod au_normalize;
 pub(crate) mod timing;
 pub const AVCDEC_NUM_REF_FRAMES:u32=1;
 pub const AU_PTS_STEP:u64=1500;
@@ -8,9 +9,9 @@ mod worker;
 
 pub const STREAM_WIDTH: u32 = 1280;
 pub const STREAM_HEIGHT: u32 = 720;
-// Decode and output at 720p; the final GXM draw fits the physical display.
-pub const HW_OUTPUT_WIDTH: u32 = STREAM_WIDTH;
-pub const HW_OUTPUT_HEIGHT: u32 = STREAM_HEIGHT;
+// B406: retain 720p input and request, output directly at the Vita panel size.
+pub const HW_OUTPUT_WIDTH: u32 = 960;
+pub const HW_OUTPUT_HEIGHT: u32 = 544;
 pub const REQUEST_WIDTH:u32=STREAM_WIDTH;
 pub const REQUEST_HEIGHT:u32=STREAM_HEIGHT;
 

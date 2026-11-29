@@ -1,4 +1,4 @@
-name: GreenVita 0.3.6 B1 single-package integration
+name: GreenVita 0.3.6 B2 single-package integration
 on:
   push:
     branches: [vita-v0.3.6-beta]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: greenvita-036-b1-integration
+  group: greenvita-036-b2-integration
   cancel-in-progress: true
 jobs:
   build:
@@ -24,6 +24,12 @@ jobs:
           ref: ae2625d295b4fba005a769b1309fd70dcd6cb63f
           submodules: recursive
           path: legacy
+      - name: Test modern Annex-B normalization and cadence
+        working-directory: modern
+        run: |
+          rustc --edition=2024 --test src/streaming/video/au_normalize.rs -o /tmp/au-normalize-tests && /tmp/au-normalize-tests
+          rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/stream-timing-tests && /tmp/stream-timing-tests
+          rustc --edition=2024 --test src/diagnostics/retention.rs -o /tmp/retention-tests && /tmp/retention-tests
       - name: Prepare exact original source with menu and observation adapters
         run: |
           set -eu
@@ -55,7 +61,7 @@ jobs:
         working-directory: modern
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "361"
+          GREEN_VITA_BUILD: "362"
           GV_STREAM_ENGINE: modern
           GV_BINARY_COMMIT: ${{ github.sha }}
         run: |
@@ -76,7 +82,7 @@ jobs:
       - name: Upload single-package preview
         uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-0.3.6-B1-single-package-preview
+          name: GreenVita-0.3.6-B2-single-package-preview
           path: |
             modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
             original-adapters.patch
