@@ -122,7 +122,13 @@ pub(crate) fn confirm_display(){if !CONFIRM.swap(false,Ordering::AcqRel){return;
   fs::create_dir_all(Path::new(LIVE).join("sce_sys/livearea/contents")).unwrap();
   fs::write(live(0),sfo()).unwrap();fs::write(live(1),vec![1u8;100001]).unwrap();fs::write(live(2),vec![2u8;100002]).unwrap();
   fs::write(Path::new(LIVE).join("sce_sys/icon0.png"),b"icon").unwrap();fs::write(Path::new(LIVE).join("sce_sys/livearea/contents/template.xml"),b"xml").unwrap();
-  let tag="v0.3.7-beta.3";
+  // Derive a strictly newer release from the tested binary, not a fixed beta.
+  let (major,minor,patch,stable,beta)=pkg::rank(CURRENT).expect("valid current version");
+  let next=if stable==0 {format!("v{major}.{minor}.{patch}-beta.{}",beta.checked_add(1).unwrap())} else {format!("v{major}.{minor}.{}-beta.1",patch.checked_add(1).unwrap())};
+  let tag=next.as_str();
+  assert!(pkg::rank(tag)>pkg::rank(CURRENT));
+  // The installer must continue to reject reinstalling the current version.
+  begin().unwrap();assert!(prepare(CURRENT,&AtomicBool::new(false)).is_err());abort_stage();assert!(missing(&root()));
   let j=make_stage(tag);assert!(all(&j.old)&&backup(&j));cancel_ready().unwrap();assert!(missing(&root())&&all(&j.old));
   let j=make_stage(tag);swap(&slot("new",1),&live(1),&slot("park",1),&j.new[1],&j.old[1]).unwrap();assert!(!all(&j.old)&&known(&j));
   fs::write(live(2),b"unknown").unwrap();assert!(restore(&j).is_err());assert_eq!(fs::read(live(2)).unwrap(),b"unknown");
