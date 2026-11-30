@@ -1,4 +1,4 @@
-name: Build GreenVita AVCDEC Offline Lab 408
+name: Build GreenVita AVCDEC Offline Lab 409
 on:
   push:
     branches: [vita-avcdec-offline-lab]
@@ -43,10 +43,10 @@ jobs:
       - name: Compile offline VPK
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "408"
+          GREEN_VITA_BUILD: "409"
         run: cargo vita build vpk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-AVCDEC-Lab-408
+          name: GreenVita-AVCDEC-Lab-409
           path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
           if-no-files-found: error

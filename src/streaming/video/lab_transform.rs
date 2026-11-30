@@ -153,3 +153,13 @@ pub(crate) const VARIANTS:[(&str,Aud,Payload);21]=[
     }
     #[test]fn malformed(){assert!(transform(&[],Aud::Insert).is_err());assert!(transform(&[0,0,1],Aud::Remove).is_err());assert!(transform(&[0,0,1,0x80],Aud::Insert).is_err());}
 }
+
+/** Terminal non-VCL NAL. Only lab synthetic sequences use this; no VCL rewrite. */
+pub(crate) fn append_end_marker(source:&[u8],kind:u8)->Result<Vec<u8>,&'static str>{
+    if !matches!(kind,10|11)||source.is_empty(){return Err("invalid terminal NAL");}
+    let mut out=source.to_vec();
+    // H.264 end_of_seq/end_of_stream RBSP syntax is empty.
+    out.extend_from_slice(&[0,0,0,1,kind]);
+    Ok(out)
+}
+#[cfg(test)]#[test]fn terminal_nal_preserves_source(){let a=[0,0,1,0x65,0x80];for k in [10,11]{let b=append_end_marker(&a,k).unwrap();assert_eq!(&b[..a.len()],&a);assert_eq!(&b[a.len()..],&[0,0,0,1,k]);}assert!(append_end_marker(&a,12).is_err());}

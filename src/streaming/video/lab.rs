@@ -5,9 +5,9 @@ use std::{fs::File,io::{BufWriter,Write},time::{Duration,Instant}};
 use sdl2::{event::Event,pixels::Color};
 use crate::shell::egui_painter::SdlEguiPainter;
 const DIR:&str="ux0:data/green-vita-avc-lab";
-const PATH:&str="ux0:data/green-vita-avc-lab/avcdec-lab-report-b408.txt";
+const PATH:&str="ux0:data/green-vita-avc-lab/avcdec-lab-report-b409.txt";
 const W:u32=960;const H:u32=544;
-const FIXTURES:[(&str,&[u8]);4]=[("single",include_bytes!("../../../lab-fixtures/single.aupack")),("multi",include_bytes!("../../../lab-fixtures/multi.aupack")),("small",include_bytes!("../../../lab-fixtures/small.aupack")),("small_weighted_off",include_bytes!("../../../lab-fixtures/small_weighted_off.aupack"))];
+const FIXTURES:[(&str,&[u8]);8]=[("single",include_bytes!("../../../lab-fixtures/single.aupack")),("multi",include_bytes!("../../../lab-fixtures/multi.aupack")),("small",include_bytes!("../../../lab-fixtures/small.aupack")),("small_weighted_off",include_bytes!("../../../lab-fixtures/small_weighted_off.aupack")),("ref2",include_bytes!("../../../lab-fixtures/ref2.aupack")),("ref4",include_bytes!("../../../lab-fixtures/ref4.aupack")),("native544",include_bytes!("../../../lab-fixtures/native544.aupack")),("vui30",include_bytes!("../../../lab-fixtures/vui30.aupack"))];
 use super::lab_transform::{Aud,Payload,prepare};
 type Canvas=sdl2::render::Canvas<sdl2::video::Window>;
 fn screen(canvas:&mut Canvas,ctx:&egui::Context,painter:&mut SdlEguiPainter,title:&str,detail:&str,progress:f32)->Result<()>{
@@ -23,7 +23,7 @@ fn screen(canvas:&mut Canvas,ctx:&egui::Context,painter:&mut SdlEguiPainter,titl
             ui.add(egui::ProgressBar::new(progress.clamp(0.,1.)).desired_width(850.).show_percentage());
             ui.add_space(25.);
             ui.label(egui::RichText::new("Offline test / no Xbox login / keep the app open").size(20.));
-            ui.label(egui::RichText::new("ux0:data/green-vita-avc-lab/avcdec-lab-report-b408.txt").size(18.));
+            ui.label(egui::RichText::new("ux0:data/green-vita-avc-lab/avcdec-lab-report-b409.txt").size(18.));
         });
     });
     let primitives=ctx.tessellate(out.shapes,out.pixels_per_point);
@@ -54,58 +54,44 @@ enum Buffer{Fresh,Reuse,Aligned(usize),Live}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Load{None,Render,Cpu,Both}
 #[derive(Clone,Copy)]
-struct Case{label:&'static str,flow:Flow,fps:u64,pace:Pace,payload:Payload,aud:Aud,buffer:Buffer,slots:usize,stamp:Stamp,reset:bool,quality:bool,load:Load,clock:i32}
-fn base(label:&'static str,flow:Flow,fps:u64)->Case{Case{label,flow,fps,pace:Pace::None,payload:Payload::Minimum(2048),aud:Aud::Insert,buffer:Buffer::Reuse,slots:1,stamp:Stamp::Cadence,reset:false,quality:false,load:Load::None,clock:0}}
+struct Case{label:&'static str,flow:Flow,fps:u64,pace:Pace,payload:Payload,aud:Aud,buffer:Buffer,slots:usize,stamp:Stamp,reset:bool,quality:bool,load:Load,clock:i32,refs:u32,native:bool,end_nal:u8}
+fn base(label:&'static str,flow:Flow,fps:u64)->Case{Case{label,flow,fps,pace:Pace::None,payload:Payload::Minimum(2048),aud:Aud::Insert,buffer:Buffer::Reuse,slots:1,stamp:Stamp::Cadence,reset:false,quality:false,load:Load::None,clock:0,refs:1,native:false,end_nal:0}}
 fn cases(name:&str,real:bool)->Vec<Case>{
-    let mut v=Vec::new();let primary=real||name=="small";
+    let mut v=Vec::new();
+    let min_refs=match name{"ref2"=>2,"ref4"=>4,_=>1};
+    let primary=real||name=="small"||name=="single";
     for fps in [60,30]{
-        v.push(base("B407_REFERENCE",Flow::Nominal,fps));
-        v.push(Case{aud:Aud::Original,payload:Payload::Original,..base("ORIGINAL_CONTROL",Flow::Nominal,fps)});
+        v.push(Case{refs:min_refs,..base("REFERENCE",Flow::Nominal,fps)});
+        for refs in [1,2,4]{if refs>=min_refs&&refs!=min_refs{v.push(Case{refs,..base("ALLOC_REFS",Flow::Nominal,fps)});}}
+        v.push(Case{refs:min_refs,native:true,..base("NATIVE_OUTPUT",Flow::Nominal,fps)});
         if primary{
-            for (label,pace) in [("BURST",Pace::None),("P50",Pace::Floor(50)),("P60",Pace::Floor(60)),("P65",Pace::Floor(65)),("P70",Pace::Floor(70)),("P90",Pace::Floor(90)),("QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,Flow::Burst,fps)});}
-            for (label,gap,n) in [("START_8_SLOW",33333,8),("START_16_SLOW",33333,16),("START_8_FAST",8333,8),("START_16_FAST",8333,16)]{
-                // StartupGap is a minimum, not earlier than arrival. Fast variants use burst arrivals.
-                v.push(Case{pace:Pace::StartupGap(gap,n),..base(label,Flow::Burst,fps)});
-            }
-            for (label,clock) in [("CLOCK333",333),("CLOCK444",444)]{v.push(Case{clock,..base(label,Flow::Nominal,fps)});}
+            v.push(Case{refs:min_refs,pace:Pace::None,..base("B409_BURST_IMMEDIATE",Flow::Burst,fps)});
+            v.push(Case{refs:min_refs,pace:Pace::Floor(60),..base("B409_BURST_P60",Flow::Burst,fps)});
+            for clock in [333,444]{v.push(Case{refs:min_refs,clock,..base("ARM_CLOCK",Flow::Nominal,fps)});}
         }
-        v.push(base("REFERENCE_REPEAT",Flow::Nominal,fps));
-    }
-    for (label,flow) in [("DOWN",Flow::Down),("UP",Flow::Up),("DOWN_MID",Flow::DownMid),("UP_MID",Flow::UpMid),("ROUND",Flow::Round)]{
-        v.push(base(label,flow,60));
-        if primary{
-            for (label,pace) in [("ADAPTIVE_8_3",Pace::Adaptive),("IMMEDIATE",Pace::Immediate),("FAST_UP",Pace::FastUp),("QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,flow,60)});}
-            if matches!(flow,Flow::Down|Flow::DownMid|Flow::Round){
-                for (label,gap) in [("DOWN_GAP50",50000),("DOWN_GAP67",66667),("DOWN_GAP100",100000)]{v.push(Case{pace:Pace::TransitionGap(gap),..base(label,flow,60)});}
-            }
+        // Non-VCL end marker at last real AU only, not a fake picture.
+        if !real{
+            for kind in [10,11]{v.push(Case{refs:min_refs,end_nal:kind,..base("TERMINAL_NAL",Flow::Nominal,fps)});}
         }
     }
-    if primary{
-        for (label,flow) in [("SLOW8_THEN60",Flow::StartSlow8),("SLOW16_THEN60",Flow::StartSlow16),("SLOW32_THEN60",Flow::StartSlow32)]{v.push(base(label,flow,60));}
-        for flow in [Flow::DownBurst,Flow::UpBurst]{
-            for (label,pace) in [("BURST_NONE",Pace::None),("BURST50",Pace::Floor(50)),("BURST60",Pace::Floor(60)),("BURST65",Pace::Floor(65)),("BURST70",Pace::Floor(70)),("BURST_FAST_UP",Pace::FastUp)]{v.push(Case{pace,..base(label,flow,60)});}
-        }
+    for flow in [Flow::Down,Flow::Up,Flow::Round]{
+        v.push(Case{refs:min_refs,..base("TRANSITION_REF",flow,60)});
+        v.push(Case{refs:min_refs,pace:Pace::FastUp,..base("TRANSITION_FAST_UP",flow,60)});
+        // Sequence-end only at a known clean repeat boundary; no live capture rewriting.
+        if !real{v.push(Case{refs:min_refs,end_nal:10,..base("TRANSITION_END_SEQUENCE",flow,60)});}
     }
-    if real{
-        for (label,pace) in [("REC_REFERENCE",Pace::None),("REC_P65",Pace::Floor(65)),("REC_P70",Pace::Floor(70)),("REC_QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,Flow::Recorded,60)});}
-        for (label,pace) in [("LONG_ROUND_NONE",Pace::None),("LONG_ROUND_FAST_UP",Pace::FastUp),("LONG_ROUND_GAP67",Pace::TransitionGap(66667))]{v.push(Case{pace,..base(label,Flow::LongRound,60)});}
-        v.push(base("LONG_60",Flow::Long,60));v.push(base("LONG_30",Flow::Long,30));
-    }
-    // Separate full-pixel passes; never rank their timing.
-    v.push(Case{quality:true,aud:Aud::Original,payload:Payload::Original,..base("Q_ORIGINAL",Flow::Nominal,30)});
-    v.push(Case{quality:true,..base("Q_REFERENCE",Flow::Nominal,30)});
-    if primary{
-        v.push(Case{quality:true,pace:Pace::Floor(65),..base("Q_BURST65",Flow::Burst,30)});
-        v.push(Case{quality:true,pace:Pace::TransitionGap(66667),..base("Q_DOWN_GAP67",Flow::Down,60)});
-    }
+    v.push(Case{refs:min_refs,quality:true,..base("Q_REFERENCE",Flow::Nominal,30)});
+    if min_refs<4{v.push(Case{refs:4,quality:true,..base("Q_ALLOC4",Flow::Nominal,30)});}
+    if !real{for kind in [10,11]{v.push(Case{refs:min_refs,end_nal:kind,quality:true,..base("Q_TERMINAL",Flow::Nominal,30)});}}
+    if real{v.push(base("LONG60",Flow::Long,60));v.push(base("LONG30",Flow::Long,30));}
     v
 }
 fn wait_until(deadline:Instant){if let Some(d)=deadline.checked_duration_since(Instant::now()){std::thread::sleep(d);}}
 fn percentile(v:&mut [u64],q:usize)->u64{if v.is_empty(){return 0;}v.sort_unstable();v[((v.len()*q).div_ceil(100)).saturating_sub(1).min(v.len()-1)]}
 fn avg(v:&[u64])->u64{v.iter().sum::<u64>()/v.len().max(1) as u64}
 fn hex_digest(d:&[u8])->String{ring::digest::digest(&ring::digest::SHA256,d).as_ref().iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("")}
-fn full_hash(target:VideoTextureTarget)->String{
-    let len=(target.pitch*544)as usize;let mut buf=vec![0u8;len];
+fn full_hash(target:VideoTextureTarget,height:u32)->String{
+    let len=(target.pitch*height)as usize;let mut buf=vec![0u8;len];
     unsafe{std::ptr::copy_nonoverlapping(target.ptr as *const u8,buf.as_mut_ptr(),len);}
     hex_digest(&buf)
 }
@@ -172,10 +158,14 @@ impl Drop for CaseClock{
 fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,events:&mut sdl2::EventPump,report:&mut BufWriter<File>,targets:&[VideoTextureTarget;3],phy:bool,canvas:&mut Canvas)->Result<Outcome>{
     let count=c.flow.frames();
     let _clock=CaseClock::new(c.clock,report)?;
+    let (ow,oh)=if c.native{(f.w,f.h)}else{(960,544)};
+    let target=VideoTextureTarget{ptr:targets[0].ptr,pitch:ow*2,capacity:3*1024*1024};
+    let targets=[target];
+    writeln!(report,"CASE_CONFIG refs={} input={}x{} output={}x{} end_nal={} synthetic={}",c.refs,f.w,f.h,ow,oh,c.end_nal,name!="xbox-local")?;
     writeln!(report,"CASE fixture={name} variant={} flow={:?} fps={} pace={:?} payload={} aud={} buffer={:?} slots={} stamp={:?} reset={} quality_only={} load={:?} frames={count} memory={}",c.label,c.flow,c.fps,c.pace,c.payload.label(),c.aud.label(),c.buffer,c.slots,c.stamp,c.reset,c.quality,c.load,if phy{"PHYCONT_NC"}else{"CDRAM"})?;report.flush()?;
-    let cfg=DecoderConfig{decode_width:f.w,decode_height:f.h,output_width:960,output_height:544};
+    let cfg=DecoderConfig{decode_width:f.w,decode_height:f.h,output_width:ow,output_height:oh};
     let start=Instant::now();
-    let mut dec=match ModernDecoder::try_new(cfg,1,phy){Ok(d)=>d,Err(e)=>{writeln!(report,"INIT_FAILED {e:#}")?;report.flush()?;return Ok(Outcome::InitFailed);}};
+    let mut dec=match ModernDecoder::try_new(cfg,c.refs,phy){Ok(d)=>d,Err(e)=>{writeln!(report,"INIT_FAILED {e:#}")?;report.flush()?;return Ok(Outcome::InitFailed);}};
     writeln!(report,"INIT_OK init_us={}",us(start.elapsed()))?;
     let prepared=f.aus.iter().enumerate().map(|(i,a)|prepare(a,c.aud,c.payload,i).map_err(anyhow::Error::msg)).collect::<Result<Vec<_>>>()?;
     let max=prepared.iter().map(Vec::len).max().unwrap_or(0);
@@ -199,7 +189,7 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
             if !clean_idr(f.aus[j]){writeln!(report,"RESET_SKIPPED no clean IDR")?;failed=true;break;}
             let t=Instant::now();drop(dec);
             let discarded=pts.len();reset_dropped+=discarded;phases[phase].reset_dropped+=discarded as u64;pts.clear();
-            dec=match ModernDecoder::try_new(cfg,1,phy){Ok(d)=>d,Err(e)=>{writeln!(report,"REINIT_FAILED {e:#}")?;report.write_all(rows.as_bytes())?;report.flush()?;return Ok(Outcome::InitFailed);}};
+            dec=match ModernDecoder::try_new(cfg,c.refs,phy){Ok(d)=>d,Err(e)=>{writeln!(report,"REINIT_FAILED {e:#}")?;report.write_all(rows.as_bytes())?;report.flush()?;return Ok(Outcome::InitFailed);}};
             reset_us=us(t.elapsed());since_reset=0;prev=None;
             writeln!(report,"RESET au={} dropped_pending={discarded} reset_us={reset_us}",i+1)?;
         }
@@ -215,10 +205,15 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
         let prep_start=Instant::now();
         let mut fresh=Vec::new();
         let live;
-        let source=if c.buffer==Buffer::Live{
+        let mut source=if c.buffer==Buffer::Live{
             live=prepare(f.aus[j],c.aud,c.payload,j).map_err(anyhow::Error::msg)?;
             &live
         }else{&prepared[j]};
+        let ended;
+        if c.end_nal!=0 && (i+1==count || (c.end_nal==10 && j+1==f.aus.len() && i+1<count && clean_idr(f.aus[0]))){
+            ended=super::lab_transform::append_end_marker(source,c.end_nal).map_err(anyhow::Error::msg)?;
+            source=&ended;
+        }
         let buf=if c.buffer==Buffer::Fresh{&mut fresh}else{&mut reuse};
         let alignment=match c.buffer{Buffer::Aligned(n)=>n,_=>1};
         buf.clear();buf.try_reserve(source.len()+64+alignment).map_err(|_|anyhow::anyhow!("lab ES allocation"))?;
@@ -240,7 +235,7 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
                 let _=writeln!(rows,"AU={} source_au={} repeat={} phase={phase} fps={fps} planned_gap_us={planned} gap_us={gap} pace_wait_us={wait} prep_us={prep_us} reset_us={reset_us} pts={id} bytes={} es_bytes={} input_mod64={} input_mod4096={} call_us={call} outputs={n}",i+1,j+1,i/f.aus.len(),f.aus[j].len(),source.len(),(buf.as_ptr() as usize+offset)%64,(buf.as_ptr() as usize+offset)%4096);
                 for (rid,slot) in r.into_iter().flatten(){
                     outputs+=1;p.outputs+=1;if !seen.insert(rid){duplicates+=1;}if last_id>rid{reversed+=1;}last_id=rid;
-                    let hash=if c.quality{full_hash(targets[slot])}else{format!("{:016x}",fingerprint(targets[slot],544))};
+                    let hash=if c.quality{full_hash(targets[slot],oh)}else{format!("{:016x}",fingerprint(targets[slot],oh))};
                     if let Some((k,t,a))=pts.remove(&rid){
                         let lag=(i-k) as u64;let age=us(done.saturating_duration_since(t));let aa=us(done.saturating_duration_since(a));
                         p.lags.push(lag);p.ages.push(age);p.arrival_ages.push(aa);
@@ -265,7 +260,7 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
 }
 pub(crate) fn run()->Result<()>{
     std::fs::create_dir_all(DIR)?;let _=std::fs::remove_file(PATH);let mut report=BufWriter::new(File::create(PATH)?);
-    writeln!(report,"GreenVita AVCDEC Offline Lab / build 408 / decoder 35984d23ae6a30b723db4807041ebf48c09c7092 / 544p / exact PTS / CDRAM preferred, explicit PHYCONT fallback / no network")?;
+    writeln!(report,"GreenVita AVCDEC Offline Lab / build 409 / decoder 35984d23ae6a30b723db4807041ebf48c09c7092 / 544p / exact PTS / CDRAM preferred, explicit PHYCONT fallback / no network")?;
     writeln!(report,"All timing cases use sparse fingerprints; separate QUALITY cases use full SHA256 and are excluded from latency rankings. No slice/SPS/PPS rewriting; arrival age includes preparation, reset and pacing. Phase stats are grouped by return-call phase; source phase also logged. No file writes during timing; TIMING_INTEGRITY flags stalls >250ms. Clock requests are best effort; compare actual frequencies only. CPU PCM and synchronous GXM loads are simulations, not live audio/render handoff. No network or account.")?;
     let _clocks=crate::experimental::PerformanceMode::engage();
     #[cfg(target_os="vita")]{use vitasdk_sys::*;let c=unsafe{[scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency(),scePowerGetGpuClockFrequency(),scePowerGetGpuXbarClockFrequency()]};writeln!(report,"CLOCKS arm={} bus={} gpu={} xbar={}",c[0],c[1],c[2],c[3])?;}
@@ -276,7 +271,7 @@ pub(crate) fn run()->Result<()>{
     super::memory::reserve_decoder_cdram();writeln!(report,"OUTPUT_SCRATCH CDRAM capacity={}",scratch.capacity())?;
     writeln!(report,"MEMORY after_reserve {}",super::memory::free_memory_summary())?;report.flush()?;
     let sdl=sdl2::init().map_err(anyhow::Error::msg)?;let video=sdl.video().map_err(anyhow::Error::msg)?;
-    let window=video.window("GreenVita AVCDEC Lab B408",W,H).position_centered().build().context("lab window")?;
+    let window=video.window("GreenVita AVCDEC Lab B409",W,H).position_centered().build().context("lab window")?;
     let mut canvas=window.into_canvas().accelerated().build().map_err(anyhow::Error::msg)?;let mut events=sdl.event_pump().map_err(anyhow::Error::msg)?;
     let ctx=egui::Context::default();let mut painter=SdlEguiPainter::default();
     screen(&mut canvas,&ctx,&mut painter,"MEMORY PREFLIGHT","Checking decoder allocation before running tests",0.)?;
@@ -314,6 +309,7 @@ pub(crate) fn run()->Result<()>{
             match run_case(&f,name,c,recorded,&mut events,&mut report,&targets,phy,&mut canvas)?{
                 Outcome::Valid=>valid+=1,
                 Outcome::InitFailed=>{init_failed+=1;
+                    if c.label=="ALLOC_REFS"||c.label=="Q_ALLOC4"||c.native||name=="ref2"||name=="ref4"{writeln!(report,"EXPERIMENTAL_INIT_FAILED continuing=true")?;report.flush()?;continue;}
                     // Stop rather than produce another misleading complete report.
                     writeln!(report,"STOPPED reason=allocation_failed attempted={n} planned={count} valid={valid} init_failed={init_failed} decode_failed={decode_failed}")?;report.flush()?;
                     screen(&mut canvas,&ctx,&mut painter,"ALLOCATION FAILED","Partial report saved. No further cases attempted.",n as f32/count as f32)?;

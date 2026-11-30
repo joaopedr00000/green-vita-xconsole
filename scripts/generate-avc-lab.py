@@ -3,12 +3,15 @@
 import hashlib, json, pathlib, re, struct, subprocess
 out=pathlib.Path("lab-fixtures")
 out.mkdir(exist_ok=True)
-for name,idrs in [("single",[0]),("multi",[0,2,3]),("small",[0,2,3]),("small_weighted_off",[0,2,3])]:
-    w,h=1280,720
+for name,idrs,w,h,refs,fps in [
+    ("single",[0],1280,720,1,60),("multi",[0,2,3],1280,720,1,60),
+    ("small",[0,2,3],1280,720,1,60),("small_weighted_off",[0,2,3],1280,720,1,60),
+    ("ref2",[0],1280,720,2,60),("ref4",[0],1280,720,4,60),
+    ("native544",[0],960,544,1,60),("vui30",[0],1280,720,1,30)]:
     raw=out/f"{name}.h264"
     # A mostly static scene gives small P slices without removing references.
-    source=f"color=c=gray:size={w}x{h}:rate=60" if name.startswith("small") else f"testsrc2=size={w}x{h}:rate=60"
-    params="aud=1:repeat-headers=1:ref=1:bframes=0:keyint=120:min-keyint=1:scenecut=0:slices=1"
+    source=f"color=c=gray:size={w}x{h}:rate={fps}" if name.startswith("small") else f"testsrc2=size={w}x{h}:rate={fps}"
+    params=f"aud=1:repeat-headers=1:ref={refs}:bframes=0:keyint=120:min-keyint=1:scenecut=0:slices=1"
     if name=="small_weighted_off":params+=":weightp=0"
     subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i",source,"-frames:v","120","-an","-c:v","libx264","-pix_fmt","yuv420p","-profile:v","main","-level:v","3.2","-preset","veryfast","-tune","zerolatency","-threads","1","-crf","23","-forced-idr","1","-force_key_frames","expr:"+"+".join(f"eq(n,{i})" for i in idrs),"-x264-params",params,"-f","h264",str(raw)],check=True)
     meta=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-show_frames","-select_streams","v:0","-of","json",str(raw)]))
@@ -39,8 +42,8 @@ for name,idrs in [("single",[0]),("multi",[0,2,3]),("small",[0,2,3]),("small_wei
     for key in fields:
         m=re.search(r"\b"+key+r"\s+[01]+\s*=\s*(\d+)",trace)
         if m:info[key]=int(m.group(1))
-    assert info.get("max_num_ref_frames")==1 and info.get("pic_order_cnt_type")==2,info
-    assert info.get("max_num_reorder_frames")==0 and info.get("max_dec_frame_buffering")==1,info
+    assert info.get("max_num_ref_frames")==refs and info.get("pic_order_cnt_type")==2,info
+    assert info.get("max_num_reorder_frames")==0 and info.get("max_dec_frame_buffering")==refs,info
     pack=b"GVAVC01\0"+struct.pack("<III",w,h,len(aus))+b"".join(struct.pack("<I",len(a))+a for a in aus)
     (out/f"{name}.aupack").write_bytes(pack)
     print(f"{name} IDR AUs={[i+1 for i in idrs]} SPS={info} bytes={len(pack)} sha256={hashlib.sha256(pack).hexdigest()}",flush=True)
@@ -59,4 +62,10 @@ for name,idrs in [("single",[0]),("multi",[0,2,3]),("small",[0,2,3]),("small_wei
         assert decoded_hash(altered)==expected,(name,mode,"software decoded pixels changed")
         altered.unlink()
     print(f"{name} software_yuv_sha256={expected.decode().strip()} small_au_count={sum(len(a)<100 for a in aus)}",flush=True)
+    # Verify legal terminal sequence/stream markers and clean IDR restart in software.
+    for kind in (10,11):
+        terminal=out/f"{name}-end{kind}.h264"
+        terminal.write_bytes(data+b"\x00\x00\x00\x01"+bytes([kind]))
+        assert decoded_hash(terminal)==expected,(name,kind,"terminal NAL changed decoded pixels")
+        terminal.unlink()
     raw.unlink()
