@@ -5,7 +5,7 @@ use std::{fs::File,io::{BufWriter,Write},time::{Duration,Instant}};
 use sdl2::{event::Event,pixels::Color};
 use crate::shell::egui_painter::SdlEguiPainter;
 const DIR:&str="ux0:data/green-vita-avc-lab";
-const PATH:&str="ux0:data/green-vita-avc-lab/avcdec-lab-report-b407.txt";
+const PATH:&str="ux0:data/green-vita-avc-lab/avcdec-lab-report-b408.txt";
 const W:u32=960;const H:u32=544;
 const FIXTURES:[(&str,&[u8]);4]=[("single",include_bytes!("../../../lab-fixtures/single.aupack")),("multi",include_bytes!("../../../lab-fixtures/multi.aupack")),("small",include_bytes!("../../../lab-fixtures/small.aupack")),("small_weighted_off",include_bytes!("../../../lab-fixtures/small_weighted_off.aupack"))];
 use super::lab_transform::{Aud,Payload,prepare};
@@ -23,7 +23,7 @@ fn screen(canvas:&mut Canvas,ctx:&egui::Context,painter:&mut SdlEguiPainter,titl
             ui.add(egui::ProgressBar::new(progress.clamp(0.,1.)).desired_width(850.).show_percentage());
             ui.add_space(25.);
             ui.label(egui::RichText::new("Offline test / no Xbox login / keep the app open").size(20.));
-            ui.label(egui::RichText::new("ux0:data/green-vita-avc-lab/avcdec-lab-report-b407.txt").size(18.));
+            ui.label(egui::RichText::new("ux0:data/green-vita-avc-lab/avcdec-lab-report-b408.txt").size(18.));
         });
     });
     let primitives=ctx.tessellate(out.shapes,out.pixels_per_point);
@@ -54,55 +54,49 @@ enum Buffer{Fresh,Reuse,Aligned(usize),Live}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Load{None,Render,Cpu,Both}
 #[derive(Clone,Copy)]
-struct Case{label:&'static str,flow:Flow,fps:u64,pace:Pace,payload:Payload,aud:Aud,buffer:Buffer,slots:usize,stamp:Stamp,reset:bool,quality:bool,load:Load}
-fn base(label:&'static str,flow:Flow,fps:u64)->Case{Case{label,flow,fps,pace:Pace::None,payload:Payload::Minimum(2048),aud:Aud::Insert,buffer:Buffer::Reuse,slots:1,stamp:Stamp::Cadence,reset:false,quality:false,load:Load::None}}
+struct Case{label:&'static str,flow:Flow,fps:u64,pace:Pace,payload:Payload,aud:Aud,buffer:Buffer,slots:usize,stamp:Stamp,reset:bool,quality:bool,load:Load,clock:i32}
+fn base(label:&'static str,flow:Flow,fps:u64)->Case{Case{label,flow,fps,pace:Pace::None,payload:Payload::Minimum(2048),aud:Aud::Insert,buffer:Buffer::Reuse,slots:1,stamp:Stamp::Cadence,reset:false,quality:false,load:Load::None,clock:0}}
 fn cases(name:&str,real:bool)->Vec<Case>{
     let mut v=Vec::new();let primary=real||name=="small";
     for fps in [60,30]{
-        v.push(base("B406_REFERENCE",Flow::Nominal,fps));
-        v.push(Case{label:"ORIGINAL_CONTROL",aud:Aud::Original,payload:Payload::Original,..base("",Flow::Nominal,fps)});
-        v.push(Case{label:"FRESH_BUFFER",buffer:Buffer::Fresh,..base("",Flow::Nominal,fps)});
-        v.push(Case{label:"LIVE_PREP",buffer:Buffer::Live,..base("",Flow::Nominal,fps)});
-        for (label,payload) in [("AUD_F1024",Payload::Minimum(1024)),("AUD_F4096",Payload::Minimum(4096)),("AUD_SPLIT2048",Payload::SplitMinimum(2048)),("AUD_START16",Payload::StartupMinimum(2048)),("AUD_PREFIX2048",Payload::PrefixMinimum(2048)),("AUD_ADAPTIVE",Payload::Adaptive)]{
-            if primary||matches!(label,"AUD_PREFIX2048"|"AUD_ADAPTIVE"){v.push(Case{payload,..base(label,Flow::Nominal,fps)});}
-        }
-        for (label,slots) in [("SLOTS2",2),("SLOTS3",3)]{v.push(Case{slots,..base(label,Flow::Nominal,fps)});}
+        v.push(base("B407_REFERENCE",Flow::Nominal,fps));
+        v.push(Case{aud:Aud::Original,payload:Payload::Original,..base("ORIGINAL_CONTROL",Flow::Nominal,fps)});
         if primary{
-            for (label,align) in [("ALIGN64",64),("ALIGN256",256),("ALIGN4096",4096)]{v.push(Case{buffer:Buffer::Aligned(align),..base(label,Flow::Nominal,fps)});}
-            for (label,stamp) in [("FIXED60_PTS",Stamp::Fixed60),("FIXED30_PTS",Stamp::Fixed30),("PTS_WRAP",Stamp::Offset)]{v.push(Case{stamp,..base(label,Flow::Nominal,fps)});}
-            for (label,pace) in [("BURST",Pace::None),("P70",Pace::Floor(70)),("P80",Pace::Floor(80)),("P90",Pace::Floor(90)),("P100",Pace::Floor(100)),("QUEUE_PACE",Pace::QueueAware)]{v.push(Case{pace,..base(label,Flow::Burst,fps)});}
+            for (label,pace) in [("BURST",Pace::None),("P50",Pace::Floor(50)),("P60",Pace::Floor(60)),("P65",Pace::Floor(65)),("P70",Pace::Floor(70)),("P90",Pace::Floor(90)),("QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,Flow::Burst,fps)});}
+            for (label,gap,n) in [("START_8_SLOW",33333,8),("START_16_SLOW",33333,16),("START_8_FAST",8333,8),("START_16_FAST",8333,16)]{
+                // StartupGap is a minimum, not earlier than arrival. Fast variants use burst arrivals.
+                v.push(Case{pace:Pace::StartupGap(gap,n),..base(label,Flow::Burst,fps)});
+            }
+            for (label,clock) in [("CLOCK333",333),("CLOCK444",444)]{v.push(Case{clock,..base(label,Flow::Nominal,fps)});}
         }
         v.push(base("REFERENCE_REPEAT",Flow::Nominal,fps));
     }
-    for (label,flow) in [("DOWN",Flow::Down),("UP",Flow::Up),("DOWN_MID_GOP",Flow::DownMid),("UP_MID_GOP",Flow::UpMid),("ROUND_TRIP",Flow::Round)]{
+    for (label,flow) in [("DOWN",Flow::Down),("UP",Flow::Up),("DOWN_MID",Flow::DownMid),("UP_MID",Flow::UpMid),("ROUND",Flow::Round)]{
         v.push(base(label,flow,60));
         if primary{
-            v.push(Case{label:"TRANSITION_ADAPTIVE",pace:Pace::Adaptive,..base(label,flow,60)});
-            v.push(Case{label:"TRANSITION_QUEUE",pace:Pace::QueueAware,..base(label,flow,60)});
-            v.push(Case{label:"TRANSITION_SLOTS3",slots:3,..base(label,flow,60)});
+            for (label,pace) in [("ADAPTIVE_8_3",Pace::Adaptive),("IMMEDIATE",Pace::Immediate),("FAST_UP",Pace::FastUp),("QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,flow,60)});}
+            if matches!(flow,Flow::Down|Flow::DownMid|Flow::Round){
+                for (label,gap) in [("DOWN_GAP50",50000),("DOWN_GAP67",66667),("DOWN_GAP100",100000)]{v.push(Case{pace:Pace::TransitionGap(gap),..base(label,flow,60)});}
+            }
         }
     }
-    for flow in [Flow::Down,Flow::Up]{v.push(Case{label:"RESET_AT_CLEAN_IDR",reset:true,..base("",flow,60)});}
     if primary{
+        for (label,flow) in [("SLOW8_THEN60",Flow::StartSlow8),("SLOW16_THEN60",Flow::StartSlow16),("SLOW32_THEN60",Flow::StartSlow32)]{v.push(base(label,flow,60));}
         for flow in [Flow::DownBurst,Flow::UpBurst]{
-            for (label,pace) in [("TRANSITION_BURST",Pace::None),("TRANSITION_BURST_ADAPTIVE",Pace::Adaptive),("TRANSITION_BURST_QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,flow,60)});}
-        }
-        for fps in [60,30]{
-            for (label,load) in [("RENDER_LOAD",Load::Render),("PCM_CPU_LOAD",Load::Cpu),("COMBINED_LOAD",Load::Both)]{v.push(Case{load,..base(label,Flow::Nominal,fps)});}
+            for (label,pace) in [("BURST_NONE",Pace::None),("BURST50",Pace::Floor(50)),("BURST60",Pace::Floor(60)),("BURST65",Pace::Floor(65)),("BURST70",Pace::Floor(70)),("BURST_FAST_UP",Pace::FastUp)]{v.push(Case{pace,..base(label,flow,60)});}
         }
     }
     if real{
-        for (label,pace) in [("REC_REFERENCE",Pace::None),("REC_P90",Pace::Floor(90)),("REC_QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,Flow::Recorded,60)});}
-        v.push(Case{slots:3,..base("REC_SLOTS3",Flow::Recorded,60)});
+        for (label,pace) in [("REC_REFERENCE",Pace::None),("REC_P65",Pace::Floor(65)),("REC_P70",Pace::Floor(70)),("REC_QUEUE",Pace::QueueAware)]{v.push(Case{pace,..base(label,Flow::Recorded,60)});}
+        for (label,pace) in [("LONG_ROUND_NONE",Pace::None),("LONG_ROUND_FAST_UP",Pace::FastUp),("LONG_ROUND_GAP67",Pace::TransitionGap(66667))]{v.push(Case{pace,..base(label,Flow::LongRound,60)});}
         v.push(base("LONG_60",Flow::Long,60));v.push(base("LONG_30",Flow::Long,30));
     }
-    // Full SHA256 passes with deliberately slow feeding; don't rank their timing.
-    // Retain source-index and repeat number for exact pixel comparisons.
-    for (label,aud,payload) in [("Q_ORIGINAL",Aud::Original,Payload::Original),("Q_REFERENCE",Aud::Insert,Payload::Minimum(2048)),("Q_F1024",Aud::Insert,Payload::Minimum(1024)),("Q_F4096",Aud::Insert,Payload::Minimum(4096)),("Q_SPLIT",Aud::Insert,Payload::SplitMinimum(2048)),("Q_START16",Aud::Insert,Payload::StartupMinimum(2048)),("Q_PREFIX",Aud::Insert,Payload::PrefixMinimum(2048)),("Q_ADAPTIVE",Aud::Insert,Payload::Adaptive)]{
-        if primary||matches!(label,"Q_ORIGINAL"|"Q_REFERENCE"|"Q_PREFIX"|"Q_ADAPTIVE"){v.push(Case{aud,payload,quality:true,..base(label,Flow::Nominal,30)});}
-    }
-    for (label,slots,buffer) in [("Q_SLOTS2",2,Buffer::Reuse),("Q_SLOTS3",3,Buffer::Reuse),("Q_ALIGN4096",1,Buffer::Aligned(4096)),("Q_LIVE_PREP",1,Buffer::Live)]{
-        if primary||slots==3{v.push(Case{slots,buffer,quality:true,..base(label,Flow::Nominal,30)});}
+    // Separate full-pixel passes; never rank their timing.
+    v.push(Case{quality:true,aud:Aud::Original,payload:Payload::Original,..base("Q_ORIGINAL",Flow::Nominal,30)});
+    v.push(Case{quality:true,..base("Q_REFERENCE",Flow::Nominal,30)});
+    if primary{
+        v.push(Case{quality:true,pace:Pace::Floor(65),..base("Q_BURST65",Flow::Burst,30)});
+        v.push(Case{quality:true,pace:Pace::TransitionGap(66667),..base("Q_DOWN_GAP67",Flow::Down,60)});
     }
     v
 }
@@ -154,8 +148,30 @@ fn clean_idr(au:&[u8])->bool{
     while let Some((_,n))=super::lab_capture::start_code(au,from){if let Some(h)=au.get(n){mask|=1u32<<(h&31);}from=n;}
     let need=(1<<5)|(1<<7)|(1<<8);mask&need==need
 }
+// Per-case ARM-only request, restore the previous actual frequency on exit.
+struct CaseClock{#[cfg(target_os="vita")]old:i32,#[cfg(target_os="vita")]changed:bool}
+impl CaseClock{
+    fn new(request:i32,report:&mut BufWriter<File>)->Result<Self>{
+        #[cfg(target_os="vita")]{
+            use vitasdk_sys::*;
+            let old=unsafe{scePowerGetArmClockFrequency()};
+            let guard=Self{old,changed:request>0};
+            let status=if request>0{unsafe{scePowerSetArmClockFrequency(request)}}else{0};
+            let actual=unsafe{scePowerGetArmClockFrequency()};
+            writeln!(report,"CASE_CLOCK requested={request} actual={actual} previous={old} status={status}")?;
+            Ok(guard)
+        }
+        #[cfg(not(target_os="vita"))]{writeln!(report,"CASE_CLOCK requested={request} actual=0 status=unsupported")?;Ok(Self{})}
+    }
+}
+impl Drop for CaseClock{
+    fn drop(&mut self){
+        #[cfg(target_os="vita")]if self.changed&&self.old>0{unsafe{let _=vitasdk_sys::scePowerSetArmClockFrequency(self.old);}}
+    }
+}
 fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,events:&mut sdl2::EventPump,report:&mut BufWriter<File>,targets:&[VideoTextureTarget;3],phy:bool,canvas:&mut Canvas)->Result<Outcome>{
     let count=c.flow.frames();
+    let _clock=CaseClock::new(c.clock,report)?;
     writeln!(report,"CASE fixture={name} variant={} flow={:?} fps={} pace={:?} payload={} aud={} buffer={:?} slots={} stamp={:?} reset={} quality_only={} load={:?} frames={count} memory={}",c.label,c.flow,c.fps,c.pace,c.payload.label(),c.aud.label(),c.buffer,c.slots,c.stamp,c.reset,c.quality,c.load,if phy{"PHYCONT_NC"}else{"CDRAM"})?;report.flush()?;
     let cfg=DecoderConfig{decode_width:f.w,decode_height:f.h,output_width:960,output_height:544};
     let start=Instant::now();
@@ -169,6 +185,7 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
     let mut phases:Vec<Phase>=(0..6).map(|_|Phase::default()).collect();
     let mut prev:Option<Instant>=None;let mut arrival=Instant::now();let mut stamp=if c.stamp==Stamp::Offset{u32::MAX as u64-6000}else{0};
     let mut adapt=Adaptive::default();let mut since_reset=0usize;
+    let mut previous_fps=None;let mut stalls=0usize;let mut max_gap=0u64;
     let mut failed=false;let(mut submitted,mut outputs,mut empty,mut unmatched,mut duplicates,mut reversed,mut reset_dropped,mut multi_calls,mut extra_bytes)=(0usize,0usize,0usize,0usize,0usize,0usize,0usize,0usize,0usize);
     let mut cpu=if matches!(c.load,Load::Cpu|Load::Both){Some(CpuLoad::start()?)}else{None};
     let mut rows=String::new();use std::fmt::Write as _;
@@ -189,8 +206,11 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
         let pace_fps=adapt.observe(fps);
         let before_wait=Instant::now();
         let behind=us(before_wait.saturating_duration_since(arrival));
-        let pf=if c.pace==Pace::Adaptive{pace_fps}else{fps};
-        if let Some(t)=prev{wait_until(t+Duration::from_micros(min_gap(c.pace,pf,since_reset,behind)));}
+        let pf=match c.pace{Pace::Adaptive=>pace_fps,Pace::FastUp=>if fps==60{60}else{pace_fps},_=>fps};
+        let mut floor=min_gap(c.pace,pf,since_reset,behind);
+        if let Pace::TransitionGap(g)=c.pace{if previous_fps==Some(60)&&fps==30{floor=g;}}
+        previous_fps=Some(fps);
+        if let Some(t)=prev{wait_until(t+Duration::from_micros(floor));}
         let wait=us(before_wait.elapsed());
         let prep_start=Instant::now();
         let mut fresh=Vec::new();
@@ -206,6 +226,8 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
         buf.resize(offset+source.len()+64,0);buf[offset..offset+source.len()].copy_from_slice(source);
         let prep_us=us(prep_start.elapsed());extra_bytes+=source.len().saturating_sub(f.aus[j].len());
         let now=Instant::now();let gap=prev.map_or(0,|t|us(now.saturating_duration_since(t)));prev=Some(now);since_reset+=1;
+        max_gap=max_gap.max(gap);
+        if gap>250000&&!c.quality{stalls+=1;let _=writeln!(rows,"TIMING_STALL au={} gap_us={gap} planned_us={planned} floor_us={floor} behind_us={behind}",i+1);}
         let (id,dts)=if c.flow==Flow::Recorded{let x=recorded.expect("recorded").1[i];(x,x)}else{stamps(stamp,fps,c.stamp)};stamp=id;
         pts.insert(id,(i,now,arrival));
         let returned=dec.decode_input(&mut buf[offset..],source.len() as u32,id,dts,&targets[..c.slots]);
@@ -230,19 +252,21 @@ fn run_case(f:&Fixture<'_>,name:&str,c:Case,recorded:Option<(&[u64],&[u64])>,eve
         }
         if matches!(c.load,Load::Render|Load::Both){let t=Instant::now();render_load(canvas)?;p.render.push(us(t.elapsed()));}
         if c.quality{std::thread::sleep(Duration::from_millis(34));}
-        if i%120==119{report.write_all(rows.as_bytes())?;rows.clear();report.flush()?;}
+        // Keep all per-AU rows in RAM for the bounded case; no filesystem I/O in timed loop.
+        if rows.len()>4*1024*1024{anyhow::bail!("case report exceeded RAM bound");}
     }
     drop(dec);let cpu_batches=cpu.as_mut().map_or(0,|c|c.finish());report.write_all(rows.as_bytes())?;
     let matched:usize=phases.iter().map(|p|p.ages.len()).sum();
     for (i,p) in phases.iter_mut().enumerate(){if !p.calls.is_empty(){phase_line(report,i,p)?;}}
     writeln!(report,"SUMMARY failed={failed} quality_only={} submitted={submitted} outputs={outputs} empty={empty} matched={matched} unmatched={unmatched} duplicate_pts={duplicates} reversed_pts={reversed} pending_end={} reset_dropped={reset_dropped} multi_output_calls={multi_calls} extra_bytes={extra_bytes} pcm_cpu_batches={cpu_batches}",c.quality,pts.len())?;
+    writeln!(report,"TIMING_INTEGRITY stalls={stalls} max_gap_us={max_gap} quality_only={} rankable={}",c.quality,!c.quality&&stalls==0&&!failed&&submitted==count&&unmatched==0&&duplicates==0&&reversed==0&&matched+pts.len()+reset_dropped==submitted)?;
     report.flush()?;
     Ok(if !failed&&submitted==count&&matched>0&&unmatched==0&&duplicates==0&&reversed==0&&matched+pts.len()+reset_dropped==submitted{Outcome::Valid}else{Outcome::DecodeFailed})
 }
 pub(crate) fn run()->Result<()>{
     std::fs::create_dir_all(DIR)?;let _=std::fs::remove_file(PATH);let mut report=BufWriter::new(File::create(PATH)?);
-    writeln!(report,"GreenVita AVCDEC Offline Lab / build 407 / decoder 35984d23ae6a30b723db4807041ebf48c09c7092 / 544p / exact PTS / CDRAM preferred, explicit PHYCONT fallback / no network")?;
-    writeln!(report,"All timing cases use sparse fingerprints; separate QUALITY cases use full SHA256 and are excluded from latency rankings. No slice/SPS/PPS rewriting; arrival age includes preparation, reset and pacing. Phase stats are grouped by return-call phase; source phase also logged. CPU PCM and synchronous GXM loads are simulations, not live audio/render handoff. No network or account.")?;
+    writeln!(report,"GreenVita AVCDEC Offline Lab / build 408 / decoder 35984d23ae6a30b723db4807041ebf48c09c7092 / 544p / exact PTS / CDRAM preferred, explicit PHYCONT fallback / no network")?;
+    writeln!(report,"All timing cases use sparse fingerprints; separate QUALITY cases use full SHA256 and are excluded from latency rankings. No slice/SPS/PPS rewriting; arrival age includes preparation, reset and pacing. Phase stats are grouped by return-call phase; source phase also logged. No file writes during timing; TIMING_INTEGRITY flags stalls >250ms. Clock requests are best effort; compare actual frequencies only. CPU PCM and synchronous GXM loads are simulations, not live audio/render handoff. No network or account.")?;
     let _clocks=crate::experimental::PerformanceMode::engage();
     #[cfg(target_os="vita")]{use vitasdk_sys::*;let c=unsafe{[scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency(),scePowerGetGpuClockFrequency(),scePowerGetGpuXbarClockFrequency()]};writeln!(report,"CLOCKS arm={} bus={} gpu={} xbar={}",c[0],c[1],c[2],c[3])?;}
     // Independent non-overlapping output slots, allocated before SDL; reserve ordering from B405.
@@ -252,7 +276,7 @@ pub(crate) fn run()->Result<()>{
     super::memory::reserve_decoder_cdram();writeln!(report,"OUTPUT_SCRATCH CDRAM capacity={}",scratch.capacity())?;
     writeln!(report,"MEMORY after_reserve {}",super::memory::free_memory_summary())?;report.flush()?;
     let sdl=sdl2::init().map_err(anyhow::Error::msg)?;let video=sdl.video().map_err(anyhow::Error::msg)?;
-    let window=video.window("GreenVita AVCDEC Lab B407",W,H).position_centered().build().context("lab window")?;
+    let window=video.window("GreenVita AVCDEC Lab B408",W,H).position_centered().build().context("lab window")?;
     let mut canvas=window.into_canvas().accelerated().build().map_err(anyhow::Error::msg)?;let mut events=sdl.event_pump().map_err(anyhow::Error::msg)?;
     let ctx=egui::Context::default();let mut painter=SdlEguiPainter::default();
     screen(&mut canvas,&ctx,&mut painter,"MEMORY PREFLIGHT","Checking decoder allocation before running tests",0.)?;
