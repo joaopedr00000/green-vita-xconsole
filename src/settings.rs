@@ -159,7 +159,6 @@ pub struct Settings {
     pub control_map: [u8; 16],
     pub native_deadzone_percent: u8,
     pub lab_performance_clocks:bool,
-    pub lab_decoder_pull:bool,
     pub lab_audio_gain_percent:u32,
 }
 
@@ -198,7 +197,7 @@ impl Default for Settings {
             game_profiles: HashMap::new(),
             control_map: crate::streaming::input::default_control_map(),
             native_deadzone_percent: 0,
-            lab_performance_clocks:false,lab_audio_gain_percent:100,lab_decoder_pull:false,
+            lab_performance_clocks:false,lab_audio_gain_percent:100,
         }
     }
 }
@@ -316,5 +315,18 @@ mod control_profile_tests {
         assert!(home.rear_touch_enabled && !home.swap_shoulders_and_triggers);
         assert!(!home.front_touch_auxiliary_buttons && !home.front_touch_stick_clicks);
         assert!(!restored.game_profile("game").unwrap().rear_touch_enabled);
+    }
+}
+
+#[cfg(test)]
+mod global_pull_migration_tests {
+    use super::*;
+    #[test]
+    fn legacy_toggle_is_ignored_and_not_saved() {
+        for old in [false,true] {
+            let s:Settings=serde_json::from_value(serde_json::json!({"lab_decoder_pull":old})).unwrap();
+            let saved=serde_json::to_value(&s).unwrap();
+            assert!(saved.get("lab_decoder_pull").is_none());
+        }
     }
 }

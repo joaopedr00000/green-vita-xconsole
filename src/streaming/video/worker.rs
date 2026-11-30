@@ -166,8 +166,10 @@ fn run_decode_loop(
 ) {
     let mut au_enabled=initial_decoder.au_normalization_enabled();
     let mut decoder = Some(initial_decoder);
-    let mut pull_allowed=crate::experimental::decoder_pull_enabled();
-    crate::diagnostics::step("decoder_pull_mode",if pull_allowed{"B410_ON"}else{"OFF"});
+    // Always enabled for every Modern stream/profile. Only a runtime fault
+    // can suspend speculative pulls for the current worker/session.
+    let mut pull_allowed=true;
+    crate::diagnostics::step("decoder_pull_mode","B410_GLOBAL");
 
 
     loop {
@@ -306,7 +308,7 @@ fn decode_queued_access_unit(
     }
     // Publish the ordinary result FIRST. Do not hold its texture or overwrite
     // a pending image during a speculative empty call. Real AUs have priority.
-    if !*pull_allowed||!crate::experimental::decoder_pull_enabled(){return;}
+    if !*pull_allowed{return;}
     let Some(d)=decoder.as_mut()else{return;};
     if !d.pull_candidate()||d.generation_changed(access_unit.generation){return;}
     use super::timing::{pull_budget,PULL_DELAY_US};
