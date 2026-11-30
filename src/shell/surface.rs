@@ -190,7 +190,7 @@ impl VitaSurface {
         if let Some((decoded_at, enqueued_at,claimed_at,stages)) = self.pending_display_timestamps.take() {
             let now = Instant::now();
             let gap_us=self.last_video_present.replace(now).map(|at|now.saturating_duration_since(at).as_micros() as u64).unwrap_or(0);
-            self.benchmark.observe_verified(now,stages.verified.then(||now.saturating_duration_since(enqueued_at).as_micros() as u64),gap_us,claimed_at.saturating_duration_since(decoded_at).as_micros() as u64,self.direct_frame,stages.decoder_age_us);
+            self.benchmark.observe_verified(now,stages.verified.then(||now.saturating_duration_since(enqueued_at).as_micros() as u64),gap_us,claimed_at.saturating_duration_since(decoded_at).as_micros() as u64,self.direct_frame,stages.decoder_age_us,stages.feed_cadence);
             self.direct_frame=false;
             crate::streaming::video::metrics::METRICS.presented.fetch_add(1,Ordering::Relaxed);
             crate::streaming::video::metrics::presented(crate::streaming::hud::PresentedStages{decode:stages,present_gap_us:gap_us,display_us:now.saturating_duration_since(decoded_at).as_micros() as u64,pre_present_us:before_present.saturating_duration_since(decoded_at).as_micros() as u64,claim_us:claimed_at.saturating_duration_since(decoded_at).as_micros() as u64,draw_us:before_present.saturating_duration_since(claimed_at).as_micros() as u64,present_call_us:now.saturating_duration_since(before_present).as_micros() as u64,total_us:now.saturating_duration_since(enqueued_at).as_micros() as u64});

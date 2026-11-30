@@ -201,7 +201,7 @@ pub(crate) fn hud_metrics(h:&crate::streaming::hud::StreamHud){
 pub(crate) fn benchmark_result(r:&crate::streaming::benchmark::Report){
     let mut lines=vec![("benchmark60_lab".to_owned(),format!("decoder={} textures={} format={}",crate::experimental::decoder_name(),crate::experimental::texture_count(),crate::experimental::texture_format()))];
     for (stage,d) in [("benchmark60_pipeline",r.pipeline),("benchmark60_interval",r.gap),("benchmark60_claim",r.claim),("benchmark60_decoder_age",r.decoder_age)]{
-        lines.push((stage.to_owned(),format!("mode={} profile={} window_s={} samples={} omitted={} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={} direct_wakes={} presented={} unmatched={}",r.mode,r.profile,r.seconds,d.count,d.omitted,d.min,d.avg,d.median,d.p95,d.p99,d.max,r.direct_wakes,r.presented,r.unmatched)));
+        lines.push((stage.to_owned(),format!("mode={} profile={} cadence_fps={} window_s={} samples={} omitted={} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={} direct_wakes={} presented={} unmatched={}",r.mode,r.profile,r.cadence,r.seconds,d.count,d.omitted,d.min,d.avg,d.median,d.p95,d.p99,d.max,r.direct_wakes,r.presented,r.unmatched)));
     }
     enqueue(Event::Benchmark{session:SESSION.load(Ordering::Acquire),lines});
 }

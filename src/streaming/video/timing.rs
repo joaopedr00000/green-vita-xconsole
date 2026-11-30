@@ -219,31 +219,31 @@ impl FeedCadence{
  pub(crate) fn pull_budget(period:u64,age:u64,queued:usize,delay:u64)->bool{
      queued==0&&(period==16667||period==33333)&&period.saturating_sub(age)>=PULL_BUDGET_US+delay
  }
- #[derive(Default)]pub(crate) struct PullStats{pub calls:u64,pub pictures:u64,pub empty:u64,pub errors:u64,pub skipped:u64,pub total_us:u64,pub max_us:u64,pub probes:u64,pub probe_pictures:u64,pub probe_empty:u64,pub probe_skipped:u64,pub arm_calls:[u64;7],pub arm_pictures:[u64;7],pub arm_us:[u64;7],pub arm_wait_us:[u64;7],pub arm_age_us:[u64;7],pub arm_useful:[u64;7],pub probe_output_busy:u64,pub one_pending:u64}
+ #[derive(Default)]pub(crate) struct PullStats{pub calls:u64,pub pictures:u64,pub empty:u64,pub errors:u64,pub skipped:u64,pub total_us:u64,pub max_us:u64,pub probes:u64,pub probe_pictures:u64,pub probe_empty:u64,pub probe_skipped:u64,pub arm_calls:[u64;5],pub arm_pictures:[u64;5],pub arm_us:[u64;5],pub arm_wait_us:[u64;5],pub arm_age_us:[u64;5],pub arm_useful:[u64;5],pub probe_output_busy:u64,pub one_pending:u64}
  #[cfg(test)]mod pull_tests{
  use super::*;
  #[test]fn warmup_and_bounds(){assert!(!pull_candidate(15,3));assert!(!pull_candidate(16,2));assert!(pull_candidate(16,3));assert!(!pull_candidate(99,9));}
  #[test]fn deadline_and_real_input_priority(){assert!(pull_budget(16667,4000,0,PULL_DELAY_US));assert!(!pull_budget(16667,7000,0,PULL_DELAY_US));assert!(!pull_budget(33333,0,1,0));assert!(!pull_budget(0,0,0,0));assert!(pull_budget(33333,20000,0,2000));}
  }
 
-// B384: learn expected useful latency saving, not just successful call rate.
+// B385: restrict confirmed slow-stream probes to the successful B384 range.
 // Start with the two proven arms; sample the others at a bounded cadence.
 // All scores are local proxies, never estimates of button-to-photon latency.
-pub(crate) const PROBE_DELAYS:[u64;7]=[12_000,16_000,14_000,13_000,15_000,11_000,10_000];
-const EXPLORE_EVERY:u32=12;
+pub(crate) const PROBE_DELAYS:[u64;5]=[13_000,15_000,12_000,14_000,16_000];
+const EXPLORE_EVERY:u32=16;
 #[derive(Default,Clone,Copy)]struct ProbeArm{n:u32,good:u32,reward:i64}
 impl ProbeArm{
  fn score(&self)->i64{self.reward/(i64::from(self.n)+2)}
 }
-#[derive(Default)]pub(crate) struct PullProbe{next:u64,misses:u8,attempts:u32,arms:[ProbeArm;7]}
+#[derive(Default)]pub(crate) struct PullProbe{next:u64,misses:u8,attempts:u32,arms:[ProbeArm;5]}
 impl PullProbe{
  pub fn delay(&self,seq:u64,pending:usize,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{
   if pull_candidate(seq,pending){return Some((PULL_DELAY_US,false));}
   if seq<32||pending!=2||period!=33_333||!raw.is_some_and(|p|(27_000..=40_000).contains(&p))||seq<self.next{return None;}
   let budget=period.saturating_sub(age).saturating_sub(PULL_BUDGET_US);
   let feasible=|i:usize|PROBE_DELAYS[i]<=budget;
-  // Establish 12/16ms reference samples first, if feasible.
-  for i in 0..2{if feasible(i)&&self.arms[i].n<3{return Some((PROBE_DELAYS[i],true));}}
+  // Establish 13/15ms primary and 12ms low-latency reference samples first, if feasible.
+  for i in 0..3{if feasible(i)&&self.arms[i].n<3{return Some((PROBE_DELAYS[i],true));}}
   if self.attempts>0&&self.attempts%EXPLORE_EVERY==0{
    if let Some(i)=(0..PROBE_DELAYS.len()).filter(|&i|feasible(i)).min_by_key(|&i|self.arms[i].n){return Some((PROBE_DELAYS[i],true));}
   }
@@ -278,25 +278,28 @@ impl PullProbe{
 pub(crate) fn recovery_floor_us(period:u64,seq:u64,queued:usize,age:u64)->u64{
  if period==33_333&&seq>=16&&queued>=2&&age>=66_666{period*85/100}else{startup_floor_us(period,seq)}
 }
-#[cfg(test)]mod b384_tests{
+#[cfg(test)]mod b385_tests{
  use super::*;
  #[test]fn unchanged_fast_and_warmup(){
  let p=PullProbe::default();assert_eq!(p.delay(32,3,16667,Some(16667),0),Some((2000,false)));
  assert_eq!(p.delay(32,2,16667,Some(16667),0),None);assert_eq!(p.delay(32,2,33333,Some(16667),0),None);
  assert_eq!(p.delay(32,1,33333,Some(33333),0),None);assert_eq!(p.delay(31,2,33333,Some(33333),0),None);
- assert_eq!(p.delay(32,2,33333,Some(33333),0),Some((12000,true)));
- assert_eq!(p.delay(32,2,33333,Some(33333),15_000),None);
+ assert_eq!(p.delay(32,2,33333,Some(33333),0),Some((13000,true)));
+ assert_eq!(p.delay(32,2,33333,Some(33333),12_000),Some((12000,true)));
+ assert_eq!(p.delay(32,2,33333,Some(33333),13_000),None);
+ assert!(PROBE_DELAYS.iter().all(|v|(12_000..=16_000).contains(v)));
  }
- #[test]fn lower_age_wins_not_just_success(){
+ #[test]fn priority_and_latency_learning(){
  let mut p=PullProbe::default();let mut seq=32;
- for _ in 0..3{assert_eq!(p.delay(seq,2,33333,Some(33333),0),Some((12000,true)));p.observe(seq,12000,Some(49_000),3000,12000);seq+=1;}
- for _ in 0..3{assert_eq!(p.delay(seq,2,33333,Some(33333),0),Some((16000,true)));p.observe(seq,16000,Some(56_000),2000,16000);seq+=1;}
- assert_eq!(p.delay(seq,2,33333,Some(33333),0),Some((12000,true)));
- for _ in 0..6{p.observe(seq,12000,Some(49_000),3000,12000);seq+=1;}
+ for (delay,age) in [(13000,49000),(15000,56000),(12000,51000)]{
+  for _ in 0..3{assert_eq!(p.delay(seq,2,33333,Some(33333),0),Some((delay,true)));p.observe(seq,delay,Some(age),2000,delay);seq+=1;}
+ }
+ assert_eq!(p.delay(seq,2,33333,Some(33333),0),Some((13000,true)));
+ for _ in 0..7{p.observe(seq,13000,Some(49000),2000,13000);seq+=1;}
  assert_eq!(p.delay(seq,2,33333,Some(33333),0),Some((14000,true)));
  p.observe(seq,14000,None,3000,14000);assert_eq!(p.delay(seq+1,2,33333,Some(33333),0),None);
- assert_eq!(p.delay(seq+2,2,33333,Some(33333),0),Some((12000,true)));
- p.observe(seq+2,12000,Some(49_000),9000,12000);assert_eq!(p.delay(seq+65,2,33333,Some(33333),0),None);
+ assert_eq!(p.delay(seq+2,2,33333,Some(33333),0),Some((13000,true)));
+ p.observe(seq+2,13000,Some(49000),9000,13000);assert_eq!(p.delay(seq+65,2,33333,Some(33333),0),None);
  }
  #[test]fn catchup(){assert_eq!(recovery_floor_us(33333,100,2,66666),28333);assert_eq!(recovery_floor_us(33333,100,1,100000),29999);assert_eq!(recovery_floor_us(16667,100,5,100000),15000);assert_eq!(recovery_floor_us(33333,1,5,100000),33333);}
 }

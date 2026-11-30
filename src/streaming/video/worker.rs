@@ -169,7 +169,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B384_LATENCY_LEARNED_30");
+    crate::diagnostics::step("decoder_pull_mode","B385_REFINED_30");
 
 
     loop {
@@ -263,7 +263,7 @@ fn decode_queued_access_unit(
     }
 
     // Measure the hardware call and contain an unexpected decoder panic inside its worker.
-    let stages=crate::streaming::hud::DecodeStages {queue_us:dequeued_at.saturating_duration_since(access_unit.queued_at).as_micros() as u64,texture_us:texture_acquired_at.saturating_duration_since(texture_started_at).as_micros() as u64,decode_us:0,..Default::default()};
+    let stages=crate::streaming::hud::DecodeStages {queue_us:dequeued_at.saturating_duration_since(access_unit.queued_at).as_micros() as u64,texture_us:texture_acquired_at.saturating_duration_since(texture_started_at).as_micros() as u64,decode_us:0,feed_cadence:match access_unit.feed_period_us{16_667=>60,33_333=>30,_=>0},..Default::default()};
     let timing=FrameTiming{enqueued:access_unit.queued_at,stages,generation:access_unit.generation};
     let decode_result=catch_unwind(AssertUnwindSafe(||decoder.as_mut().expect("decoder recreated above").decode(&mut access_unit.data,direct_target.target(),timing,access_unit.rtp_timestamp,access_unit.source_duration_us,access_unit.nal_mask,access_unit.feed_period_us,paced_wait_us)));
     let decode_finished_at=Instant::now();

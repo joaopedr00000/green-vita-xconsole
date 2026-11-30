@@ -19,12 +19,12 @@ impl Samples{
     }
 }
 #[derive(Clone,Copy,Debug,Default)]
-pub(crate) struct Report{pub phase:u8,pub seconds:u64,pub mode:u8,pub profile:u8,pub pipeline:Distribution,pub gap:Distribution,pub claim:Distribution,pub decoder_age:Distribution,pub presented:u64,pub unmatched:u64,pub direct_wakes:u64}
-static STATUS:Mutex<Report>=Mutex::new(Report{phase:0,seconds:0,mode:0,profile:0,pipeline:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},gap:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},claim:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},decoder_age:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},presented:0,unmatched:0,direct_wakes:0});
+pub(crate) struct Report{pub phase:u8,pub seconds:u64,pub mode:u8,pub profile:u8,pub cadence:u8,pub pipeline:Distribution,pub gap:Distribution,pub claim:Distribution,pub decoder_age:Distribution,pub presented:u64,pub unmatched:u64,pub direct_wakes:u64}
+static STATUS:Mutex<Report>=Mutex::new(Report{phase:0,seconds:0,mode:0,profile:0,cadence:0,pipeline:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},gap:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},claim:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},decoder_age:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},presented:0,unmatched:0,direct_wakes:0});
 pub(crate) fn status()->Report{STATUS.lock().map(|s|*s).unwrap_or_default()}
 fn publish(r:Report){if let Ok(mut s)=STATUS.lock(){*s=r;}}
 #[derive(Default)]
-pub(crate) struct Benchmark{key:Option<(u8,u8)>,start:Option<Instant>,pipeline:Samples,gap:Samples,claim:Samples,decoder_age:Samples,presented:u64,unmatched:u64,last_status_sec:Option<u64>,done:bool,direct_wakes:u64}
+pub(crate) struct Benchmark{key:Option<(u8,u8)>,cadence:u8,start:Option<Instant>,pipeline:Samples,gap:Samples,claim:Samples,decoder_age:Samples,presented:u64,unmatched:u64,last_status_sec:Option<u64>,done:bool,direct_wakes:u64}
 impl Benchmark{
     pub(crate) fn reset(&mut self){
         if self.key.is_some(){*self=Self::default();publish(Report::default());}
@@ -42,20 +42,30 @@ impl Benchmark{
         let elapsed=now.saturating_duration_since(start).as_secs();
         if elapsed>=WARMUP+WINDOW{
             self.done=true;
-            let report=Report{phase:3,seconds:WINDOW,mode,profile,pipeline:self.pipeline.finish(),gap:self.gap.finish(),claim:self.claim.finish(),decoder_age:self.decoder_age.finish(),presented:self.presented,unmatched:self.unmatched,direct_wakes:self.direct_wakes};
+            let report=Report{phase:3,seconds:WINDOW,mode,profile,cadence:self.cadence,pipeline:self.pipeline.finish(),gap:self.gap.finish(),claim:self.claim.finish(),decoder_age:self.decoder_age.finish(),presented:self.presented,unmatched:self.unmatched,direct_wakes:self.direct_wakes};
             publish(report);return Some(report);
         }
         if self.last_status_sec!=Some(elapsed){
             self.last_status_sec=Some(elapsed);
-            publish(Report{phase:if elapsed<WARMUP{1}else{2},seconds:if elapsed<WARMUP{elapsed}else{elapsed-WARMUP},mode,profile,pipeline:Distribution{count:self.pipeline.count,..Distribution::default()},presented:self.presented,unmatched:self.unmatched,..Report::default()});
+            publish(Report{phase:if elapsed<WARMUP{1}else{2},seconds:if elapsed<WARMUP{elapsed}else{elapsed-WARMUP},mode,profile,cadence:self.cadence,pipeline:Distribution{count:self.pipeline.count,..Distribution::default()},presented:self.presented,unmatched:self.unmatched,..Report::default()});
         }
         None
     }
     pub(crate) fn observe(&mut self,now:Instant,total:u64,gap:u64,claim:u64,direct:bool){
-        self.observe_verified(now,Some(total),gap,claim,direct,0);
+        self.observe_verified(now,Some(total),gap,claim,direct,0,60);
     }
-    pub(crate) fn observe_verified(&mut self,now:Instant,total:Option<u64>,gap:u64,claim:u64,direct:bool,decoder_age:u64){
-        if self.key.is_none()||self.done{return;}
+    pub(crate) fn observe_verified(&mut self,now:Instant,total:Option<u64>,gap:u64,claim:u64,direct:bool,decoder_age:u64,cadence:u8){
+        let Some((mode,profile))=self.key else{return;};
+        // Restart even after a completed report, on the first presented AU
+        // tagged with a different confirmed feed cadence. Do not mix samples.
+        let cadence=if matches!(cadence,30|60){cadence}else{0};
+        if self.cadence!=cadence{
+            self.cadence=cadence;self.start=None;self.done=false;self.last_status_sec=None;
+            self.presented=0;self.unmatched=0;self.direct_wakes=0;
+            for samples in [&mut self.pipeline,&mut self.gap,&mut self.claim,&mut self.decoder_age]{samples.values.clear();samples.count=0;samples.sum=0;samples.min=0;samples.max=0;}
+            publish(Report{phase:1,mode,profile,cadence,..Report::default()});
+        }
+        if cadence==0||self.done{return;}
         let start=*self.start.get_or_insert(now);
         let sec=now.saturating_duration_since(start).as_secs();
         if !(WARMUP..WARMUP+WINDOW).contains(&sec){return;}
@@ -85,6 +95,22 @@ mod tests{
         assert!(b.tick(t+Duration::from_secs(71),true,2,2).is_none());
         b.tick(t+Duration::from_secs(72),false,2,2);assert!(b.start.is_none());
     }
-    #[test]fn unmatched_frames_not_in_latency(){let t=Instant::now();let mut b=Benchmark::default();b.tick(t,true,2,2);b.observe(t,1,0,0,false);b.observe_verified(t+Duration::from_secs(11),None,16,1,false,0);b.observe_verified(t+Duration::from_secs(12),Some(50),16,1,false,30);let r=b.tick(t+Duration::from_secs(70),true,2,2).unwrap();assert_eq!((r.presented,r.unmatched,r.pipeline.count,r.pipeline.avg,r.decoder_age.avg),(2,1,1,50,30));}
+    #[test]fn unmatched_frames_not_in_latency(){let t=Instant::now();let mut b=Benchmark::default();b.tick(t,true,2,2);b.observe(t,1,0,0,false);b.observe_verified(t+Duration::from_secs(11),None,16,1,false,0,60);b.observe_verified(t+Duration::from_secs(12),Some(50),16,1,false,30,60);let r=b.tick(t+Duration::from_secs(70),true,2,2).unwrap();assert_eq!((r.presented,r.unmatched,r.pipeline.count,r.pipeline.avg,r.decoder_age.avg),(2,1,1,50,30));}
+    #[test]fn cadence_change_restarts_and_separates_reports(){
+        let t=Instant::now();let mut b=Benchmark::default();b.tick(t,true,2,2);
+        let at=|n|t+Duration::from_secs(n);
+        b.observe(at(0),1,0,1,false);b.observe(at(11),999,16667,1,false);
+        b.observe_verified(at(20),Some(999),33333,1,false,1,30);
+        assert!(b.tick(at(70),true,2,2).is_none());
+        b.observe_verified(at(31),Some(55),33333,1,false,40,30);
+        let r=b.tick(at(90),true,2,2).unwrap();assert_eq!((r.cadence,r.presented,r.pipeline.avg),(30,1,55));
+        b.observe(at(91),999,16667,1,false);b.observe(at(102),44,16667,1,false);
+        let r=b.tick(at(161),true,2,2).unwrap();assert_eq!((r.cadence,r.presented,r.pipeline.avg),(60,1,44));
+    }
+    #[test]fn unknown_cadence_cannot_finish_mixed_window(){
+        let t=Instant::now();let mut b=Benchmark::default();b.tick(t,true,2,2);b.observe(t,1,0,1,false);
+        b.observe_verified(t+Duration::from_secs(20),Some(40),0,1,false,1,0);
+        assert!(b.tick(t+Duration::from_secs(100),true,2,2).is_none());
+    }
     #[test]fn bounded_storage(){let mut s=Samples::default();s.prepare();for n in 0..CAP+5{s.add(n as u64);}let r=s.finish();assert_eq!(r.omitted,5);assert_eq!(r.max,(CAP+4)as u64);}
 }
