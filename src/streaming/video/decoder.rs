@@ -161,6 +161,13 @@ impl PublicDecoder {
         input_pts:u64,
     ) -> Result<Option<u64>> {
         let input_size=super::timing::pad_access_unit(access_unit).map_err(anyhow::Error::msg)?;
+        self.decode_impl(access_unit.as_mut_ptr().cast(),input_size,direct_target,input_pts,false)
+    }
+    // B410: explicit public empty-AU call, not a synthetic coded picture.
+    fn pull_picture(&mut self,target:VideoTextureTarget,pts:u64)->Result<Option<u64>>{
+        self.decode_impl(std::ptr::null_mut(),0,target,pts,true)
+    }
+    fn decode_impl(&mut self,input:*mut c_void,input_size:u32,direct_target:VideoTextureTarget,input_pts:u64,pull:bool)->Result<Option<u64>>{
         unsafe {
             let au = SceAvcdecAu {
                 pts: SceVideodecTimeStamp {
@@ -172,7 +179,7 @@ impl PublicDecoder {
                     lower: input_pts as u32,
                 },
                 es: SceAvcdecBuf {
-                    pBuf: access_unit.as_mut_ptr() as *mut c_void,
+                    pBuf: input,
                     size: input_size,
                 },
             };
@@ -214,6 +221,7 @@ impl PublicDecoder {
                 },
                 info: std::mem::zeroed(),
             };
+            if pull{picture.info.pts.upper=u32::MAX;picture.info.pts.lower=u32::MAX;}
             let mut picture_ptr: *mut SceAvcdecPicture = &mut picture;
             let mut array_picture = SceAvcdecArrayPicture {
                 numOfOutput: 0,
@@ -230,6 +238,7 @@ impl PublicDecoder {
                 return Ok(None);
             }
 
+            if pull && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
             let row_bytes = picture
@@ -280,6 +289,7 @@ pub struct HwVideoDecoder {
     call_total_us:u64,call_max_us:u64,frame_lag_sum:u64,frame_lag_max:u64,matched:u64,wait_sum_us:u64,
     started:Instant,last_report:Instant,last_generation:Option<u64>,last_lag:Option<u64>,
     ever_output:bool,
+    last_input_pts:u64,last_output_pts:Option<u64>,pull_stats:super::timing::PullStats,
     normalize_au:bool, au_stats:AuStats,
 }
 #[derive(Default)]
@@ -293,7 +303,7 @@ impl HwVideoDecoder {
         Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false,normalize_au,au_stats:Default::default()})
+            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),normalize_au,au_stats:Default::default()})
     }
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
@@ -302,10 +312,28 @@ impl HwVideoDecoder {
         self.last_submit.map_or(0,|at|super::timing::startup_floor_us(period,self.seq).saturating_sub(at.elapsed().as_micros() as u64))
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
+    pub(super) fn pull_candidate(&self)->bool{self.ever_output&&self.normalize_au&&super::timing::pull_candidate(self.seq,self.pending.len())}
+    pub(super) fn pull_skipped(&mut self){self.pull_stats.skipped+=1;}
+    pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64)->Result<Option<FrameTiming>>{
+        if !self.pull_candidate()||self.generation_changed(generation){return Ok(None);}
+        let started=Instant::now();let r=self.backend.pull_picture(target,self.last_input_pts);let elapsed=started.elapsed().as_micros() as u64;
+        self.pull_stats.calls+=1;self.pull_stats.total_us+=elapsed;self.pull_stats.max_us=self.pull_stats.max_us.max(elapsed);
+        let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
+        if self.last_output_pts.is_some_and(|old|id<=old){self.pull_stats.errors+=1;bail!("pull PTS duplicate or reversed");}
+        let Some((mut original,submitted,ordinal))=self.pending.take(id)else{self.pull_stats.errors+=1;bail!("pull PTS not pending");};
+        if original.generation!=generation{self.pull_stats.errors+=1;bail!("pull PTS wrong generation");}
+        self.last_output_pts=Some(id);self.pull_stats.pictures+=1;self.no_output=0;
+        let lag=self.seq.saturating_sub(ordinal);self.frame_lag_sum=self.frame_lag_sum.saturating_add(lag);self.frame_lag_max=self.frame_lag_max.max(lag);self.matched+=1;
+        if self.last_lag!=Some(lag){crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());self.last_lag=Some(lag);}
+        original.stages.verified=true;original.stages.decoder_age_us=submitted.elapsed().as_micros() as u64;original.stages.decoder_pending=self.pending.len() as u32;
+        if original.stages.decoder_age_us>100_000{self.over_budget+=1;}
+        self.wait_sum_us=self.wait_sum_us.saturating_add(original.stages.decoder_age_us.saturating_sub(original.stages.decode_us));
+        Ok(Some(original))
+    }
     pub fn decode(&mut self,data:&mut Vec<u8>,target:VideoTextureTarget,mut timing:FrameTiming,rtp_timestamp:u32,period:Option<u64>,nal_mask:u32,feed_period_us:u64,paced_wait_us:u64)->Result<Option<FrameTiming>>{
         self.last_generation=Some(timing.generation);
         self.seq=self.seq.saturating_add(1);
-        let pts=self.clock.next(rtp_timestamp,Some(feed_period_us));
+        let pts=self.clock.next(rtp_timestamp,Some(feed_period_us));self.last_input_pts=pts;
         self.period_us=period.unwrap_or(0);
         let started=Instant::now();
         let gap_us=self.last_submit.replace(started).map_or(0,|v|started.saturating_duration_since(v).as_micros() as u64);
@@ -336,6 +364,7 @@ impl HwVideoDecoder {
                 crate::diagnostics::decoder_startup_info(self.seq,self.pending.len(),self.started.elapsed().as_micros() as u64);
             }
             if let Some((mut original,submitted,ordinal))=self.pending.take(id){
+                self.last_output_pts=Some(self.last_output_pts.map_or(id,|old|old.max(id)));
                 let lag=self.seq.saturating_sub(ordinal);
                 if self.last_lag!=Some(lag){
                     crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());
@@ -377,6 +406,9 @@ impl HwVideoDecoder {
             crate::diagnostics::decoder_cadence_window(self.period_us,self.over_budget,self.matched,self.empty_vcl,self.empty_other);
             crate::diagnostics::decoder_calls_by_result(&self.calls_by_result);
             crate::diagnostics::decoder_pacing_window(&self.pacing,feed_period_us);
+            let ps=&self.pull_stats;
+            crate::diagnostics::decoder_pull_window(ps,self.pending.len());
+            self.pull_stats=Default::default();
             let a=&self.au_stats;
             crate::diagnostics::decoder_au_window(a.applied,a.bypassed,a.disabled,a.input_bytes,a.es_bytes,a.prep_us,a.prep_max_us);
             self.au_stats=Default::default();

@@ -211,3 +211,17 @@ impl FeedCadence{
     }
 }
 
+
+ // B410-derived pull eligibility; do not change normal B375 pacing.
+ pub(crate) fn pull_candidate(seq:u64,pending:usize)->bool{seq>=16&&pending>2&&pending<=8}
+ pub(crate) const PULL_DELAY_US:u64=2000;
+ pub(crate) const PULL_BUDGET_US:u64=8500;
+ pub(crate) fn pull_budget(period:u64,age:u64,queued:usize,delay:u64)->bool{
+     queued==0&&(period==16667||period==33333)&&period.saturating_sub(age)>=PULL_BUDGET_US+delay
+ }
+ #[derive(Default)]pub(crate) struct PullStats{pub calls:u64,pub pictures:u64,pub empty:u64,pub errors:u64,pub skipped:u64,pub total_us:u64,pub max_us:u64}
+ #[cfg(test)]mod pull_tests{
+ use super::*;
+ #[test]fn warmup_and_bounds(){assert!(!pull_candidate(15,3));assert!(!pull_candidate(16,2));assert!(pull_candidate(16,3));assert!(!pull_candidate(99,9));}
+ #[test]fn deadline_and_real_input_priority(){assert!(pull_budget(16667,4000,0,PULL_DELAY_US));assert!(!pull_budget(16667,7000,0,PULL_DELAY_US));assert!(!pull_budget(33333,0,1,0));assert!(!pull_budget(0,0,0,0));assert!(pull_budget(33333,20000,0,2000));}
+ }

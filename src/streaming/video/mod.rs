@@ -142,6 +142,17 @@ impl DirectVideoOutput {
         Some(frame)
     }
 
+    // Pulls must never invalidate the last ready picture if no image is returned.
+    // Only reserve a genuinely free texture, without waiting for the renderer.
+    pub(super) fn try_lock_pull_target(&self)->Option<DirectVideoTargetGuard<'_>>{
+        let mut state=self.state.try_lock().ok()?;
+        if state.retiring||state.in_flight.is_some(){return None;}
+        let count=state.targets.as_ref()?.len();
+        let index=crate::streaming::policy::free_texture(count,state.displayed,state.pending.map(|f|f.texture_index))?;
+        let target=*state.targets.as_ref()?.get(index)?;
+        state.in_flight=Some(index);drop(state);
+        Some(DirectVideoTargetGuard{output:self,target,index,active:true})
+    }
     pub(super) fn lock_decode_target(&self,wait_ms:u64) -> Option<DirectVideoTargetGuard<'_>> {
         let mut state = self.state.lock().ok()?;
         if state.retiring||state.in_flight.is_some(){return None;}

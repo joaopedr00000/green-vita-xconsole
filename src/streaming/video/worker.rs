@@ -166,6 +166,8 @@ fn run_decode_loop(
 ) {
     let mut au_enabled=initial_decoder.au_normalization_enabled();
     let mut decoder = Some(initial_decoder);
+    let mut pull_allowed=crate::experimental::decoder_pull_enabled();
+    crate::diagnostics::step("decoder_pull_mode",if pull_allowed{"B410_ON"}else{"OFF"});
 
 
     loop {
@@ -190,7 +192,8 @@ fn run_decode_loop(
                     &result_ready,
                     access_unit,
                     &direct_output,
-                    access_units.len(),
+                    &access_units,
+                    &mut pull_allowed,
                 );
             }
         }
@@ -207,8 +210,10 @@ fn decode_queued_access_unit(
     result_ready: &tokio::sync::Notify,
     mut access_unit: QueuedAccessUnit,
     direct_output: &DirectVideoOutput,
-    remaining:usize,
+    access_units:&Receiver<QueuedAccessUnit>,
+    pull_allowed:&mut bool,
 ) {
+    let remaining=access_units.len();
     if access_unit.generation != generation.load(Ordering::Acquire) {
         return;
     }
@@ -280,11 +285,12 @@ fn decode_queued_access_unit(
                 Ok(frame),
             );
         }
-        Ok(Ok(_)) => {}
+        Ok(Ok(_)) => {drop(direct_target);}
         Ok(Err(error)) => {
             if *au_enabled{*au_enabled=false;crate::diagnostics::step("au_normalization","DISABLED_AFTER_DECODE_ERROR_WAIT_CLEAN_IDR");}
             *decoder = None;
             publish_result(latest_result, result_ready, Err(error.to_string()));
+            return;
         }
         Err(_) => {
             if *au_enabled{*au_enabled=false;crate::diagnostics::step("au_normalization","DISABLED_AFTER_PANIC_WAIT_CLEAN_IDR");}
@@ -295,7 +301,33 @@ fn decode_queued_access_unit(
                 result_ready,
                 Err("H264 decoder panicked and was restarted".to_owned()),
             );
+            return;
         }
+    }
+    // Publish the ordinary result FIRST. Do not hold its texture or overwrite
+    // a pending image during a speculative empty call. Real AUs have priority.
+    if !*pull_allowed||!crate::experimental::decoder_pull_enabled(){return;}
+    let Some(d)=decoder.as_mut()else{return;};
+    if !d.pull_candidate()||d.generation_changed(access_unit.generation){return;}
+    use super::timing::{pull_budget,PULL_DELAY_US};
+    let period=access_unit.feed_period_us;
+    let age=||access_unit.queued_at.elapsed().as_micros() as u64;
+    if !pull_budget(period,age(),access_units.len(),PULL_DELAY_US){d.pull_skipped();return;}
+    std::thread::sleep(std::time::Duration::from_micros(PULL_DELAY_US));
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped();return;}
+    let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped();return;};
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped();return;}
+    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation)));
+    match pulled{
+        Ok(Ok(Some(t))) if t.generation==generation.load(Ordering::Acquire)=>{
+            let done=Instant::now();metrics::METRICS.decoded.fetch_add(1,Ordering::Relaxed);
+            let frame=target.publish(done,t.enqueued,t.stages);
+            metrics::METRICS.pipeline_age_us.store(t.enqueued.elapsed().as_micros() as u64,Ordering::Relaxed);
+            publish_result(latest_result,result_ready,Ok(frame));
+        }
+        Ok(Ok(_))=>{},
+        Ok(Err(_))=>{*pull_allowed=false;crate::diagnostics::step("decoder_pull_mode","DISABLED_AFTER_ERROR");},
+        Err(_)=>{*pull_allowed=false;crate::diagnostics::step("decoder_pull_mode","DISABLED_AFTER_PANIC");*decoder=None;publish_result(latest_result,result_ready,Err("AVCDEC experimental pull panicked; wait for clean IDR".into()));}
     }
 }
 

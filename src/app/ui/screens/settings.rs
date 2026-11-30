@@ -105,7 +105,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     ));
     rows.push(SettingsRow::HudPage);
     rows.push(SettingsRow::HudOpacity);
-    rows.extend([1u8, 2].into_iter().map(SettingsRow::Lab));
+    rows.extend([1u8, 2, 3].into_iter().map(SettingsRow::Lab));
     rows.push(SettingsRow::NativeDeadzone);
     rows.extend((0..16).map(SettingsRow::Control));
     rows.push(SettingsRow::ResetControls);
@@ -218,6 +218,7 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::HudPage=>{let pages=if pt{["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};format!("{}: {} ›",if pt{"Painel"}else{"Panel"},pages[app.settings.hud_page.min(5) as usize])},
         SettingsRow::HudOpacity=>format!("{}: {}% ›",if pt{"Opacidade"}else{"Opacity"},app.settings.hud_opacity),
         SettingsRow::Lab(1)=>format!("{}: {}",if pt{"Frequências de desempenho"}else{"Performance clocks"},state(app.settings.lab_performance_clocks)),
+        SettingsRow::Lab(3)=>format!("{}: {}",if pt{"Drenagem AVCDEC (experimental)"}else if app.settings.locale.as_str().starts_with("fr"){"Vidage AVCDEC (expérimental)"}else{"AVCDEC pull (experimental)"},state(app.settings.lab_decoder_pull)),
         SettingsRow::Lab(_)=>format!("{}: {}% ›",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150)),
         SettingsRow::NativeDeadzone=>format!("{}: {}% ›",if pt{"Zona morta"}else{"Deadzone"},app.settings.native_deadzone_percent),
         SettingsRow::Control(i)=>{let labels=crate::streaming::input::CONTROL_LABELS;format!("{} → {} ›",labels[*i],labels.get(app.settings.control_map[*i] as usize).unwrap_or(&"Disabled"))},
@@ -428,7 +429,7 @@ impl App {
                 self.settings.save();
             }
             Command::ToggleLab(i)=>{
-                match i{1=>self.settings.lab_performance_clocks=!self.settings.lab_performance_clocks,2=>self.settings.lab_audio_gain_percent=match self.settings.lab_audio_gain_percent{100=>125,125=>150,_=>100},_=>{}}
+                match i{1=>self.settings.lab_performance_clocks=!self.settings.lab_performance_clocks,2=>self.settings.lab_audio_gain_percent=match self.settings.lab_audio_gain_percent{100=>125,125=>150,_=>100},3=>self.settings.lab_decoder_pull=!self.settings.lab_decoder_pull,_=>{}}
                 crate::experimental::configure(&self.settings);self.settings.save();
             }
             Command::CycleNativeDeadzone => {
