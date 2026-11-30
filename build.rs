@@ -8,7 +8,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GREEN_VITA_BUILD");
     if let Ok(id) = env::var("GREEN_VITA_BUILD") {
         assert!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()), "GREEN_VITA_BUILD must contain only ASCII digits");
-        if let Some(beta) = env!("CARGO_PKG_VERSION").strip_prefix("0.3.7-beta.") {
+        if env!("CARGO_PKG_VERSION") == "0.3.7" {
+            assert_eq!(id, "378", "GREEN_VITA_BUILD must match stable release");
+        } else if let Some(beta) = env!("CARGO_PKG_VERSION").strip_prefix("0.3.7-beta.") {
             let expected = format!("37{}", beta);
             assert_eq!(id, expected, "GREEN_VITA_BUILD must match release version");
         }

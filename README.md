@@ -26,9 +26,7 @@
 You need a homebrew-enabled PS Vita with VitaShell and an Xbox account that has
 access to Xbox Cloud Gaming.
 
-1. Download `green-vita.vpk` from the
-   [GreenVita v0.3.5 Final](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.5). The previous [v0.3.4 Final](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.4), [v0.3.3 Final](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.3) and [v0.3.2 Final](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.2) remains available for rollback.
-   For the earlier stable experiment, use the [v0.2.0 beta](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.2.0-beta.1).
+1. Download `green-vita.vpk` from the [latest official release](https://github.com/joaopedr00000/green-vita-xconsole/releases/latest). [v0.3.6](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.6) remains available for rollback. Existing v0.3.7 beta users can also use the built-in updater.
 2. Transfer the VPK to the Vita.
 3. Install it with VitaShell.
 4. Launch GreenVita and complete the device-code sign-in.
@@ -42,6 +40,10 @@ access to Xbox Cloud Gaming.
 This fork keeps the original GreenVita interface, settings, controller support, xCloud and xHome features. When connecting to Xbox Cloud Gaming, it automatically tries the `xgpuconsole` offering with Xbox One client metadata and silently falls back to the original `xgpuweb`/`xgpuwebf2p` connection when the console attempt fails. The console attempt is **experimental** and does not provide genuine Xbox hardware authentication, guarantee game compatibility or bypass Microsoft's server-side access controls.
 
 The original source project is [Day-OS/green-vita](https://github.com/Day-OS/green-vita). This fork includes the extra console-offering experiment and optional adaptive streaming profiles (6/10/15 Mbps requested RTCP REMB), video jitter diagnostics, adaptive audio buffering and manual session restart. Console-only games are not confirmed playable.
+
+## 0.3.7 — Global AVCDEC Pull
+
+Automatic hardware-decoder empty-unit pulls are enabled in every Modern streaming profile, with the original Beta 6 policy, frame identity checks and automatic fault protection. No user toggle. The 720p input, direct 544p BGR565 output, CDRAM-first allocation and Beta 5 cadence are unchanged. Beta 6 physical Vita feedback confirmed improved perceived responsiveness without visible quality loss; available logs show repeated recovery to two pending pictures. Offline B410 60 FPS long replay: 52.13 ms to 37.23 ms mean decoder arrival age. These are not full input-to-screen latency figures. The built-in updater and xHome control-profile corrections are included. Original Legacy engine remains available. See [full release notes](docs/releases/v0.3.7.md).
 
 ## 0.3.5 Final — Adaptive 30/60 FPS pacing
 
@@ -191,6 +193,8 @@ The destination directory must already exist. Install the VPK before using
 - [xbox-xcloud-player](https://github.com/unknownskl/xbox-xcloud-player), the
   WebRTC streaming library used by Greenlight and a key reference for xCloud
   and xHome session handling
+- [Day-OS/green-vita](https://github.com/Day-OS/green-vita), the original GreenVita project
+- [Vitaki](https://github.com/mauricio-gg/vitaki-vitarps5), prior art for AVCDEC empty-unit recovery ([PR #422](https://github.com/mauricio-gg/vitaki-vitarps5/pull/422)); independent Rust implementation in GreenVita
 - [Vita Moonlight](https://github.com/xyzz/vita-moonlight), a major reference
   for low-latency streaming and hardware video decoding on the PS Vita
 - PS Vita icon used in the GreenVita logo: "PS Vita" by Mark Davis from
