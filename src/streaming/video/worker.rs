@@ -169,7 +169,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B382_LEARNED_30");
+    crate::diagnostics::step("decoder_pull_mode","B384_LATENCY_LEARNED_30");
 
 
     loop {
@@ -328,6 +328,9 @@ fn decode_queued_access_unit(
     }else{std::thread::sleep(std::time::Duration::from_micros(delay));}
     let actual_wait=wait_started.elapsed().as_micros() as u64;
     if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped(probe);return;}
+    // Only speculative 30fps probes: let any already-published picture be
+    // claimed before producing another. No change to proven 60fps pulls.
+    if probe&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){d.pull_output_busy();return;}
     let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
     if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
     let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait)));

@@ -1,4 +1,4 @@
-name: GreenVita 0.3.8 Beta 3 - Actions only
+name: GreenVita 0.3.8 Beta 4 - Actions only
 on:
   push:
     branches: [vita-v0.3.8-latency-beta]
@@ -72,12 +72,12 @@ jobs:
         working-directory: modern
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: "383"
+          GREEN_VITA_BUILD: "384"
           GV_STREAM_ENGINE: modern
           GV_BINARY_COMMIT: ${{ github.sha }}
         run: |
           set -eu
-          test "$GREEN_VITA_BUILD" = "383"
+          test "$GREEN_VITA_BUILD" = "384"
           cargo vita build vpk --release
           python3 - <<'PY'
           import zipfile,hashlib
@@ -94,7 +94,7 @@ jobs:
       - name: Upload single-package preview
         uses: actions/upload-artifact@v4
         with:
-          name: GreenVita-0.3.8-Beta3-TEST-ONLY
+          name: GreenVita-0.3.8-Beta4-TEST-ONLY
           path: |
             modern/target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
             original-adapters.patch
