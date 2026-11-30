@@ -219,31 +219,67 @@ impl FeedCadence{
  pub(crate) fn pull_budget(period:u64,age:u64,queued:usize,delay:u64)->bool{
      queued==0&&(period==16667||period==33333)&&period.saturating_sub(age)>=PULL_BUDGET_US+delay
  }
- #[derive(Default)]pub(crate) struct PullStats{pub calls:u64,pub pictures:u64,pub empty:u64,pub errors:u64,pub skipped:u64,pub total_us:u64,pub max_us:u64,pub probes:u64,pub probe_pictures:u64,pub probe_empty:u64,pub probe_skipped:u64}
+ #[derive(Default)]pub(crate) struct PullStats{pub calls:u64,pub pictures:u64,pub empty:u64,pub errors:u64,pub skipped:u64,pub total_us:u64,pub max_us:u64,pub probes:u64,pub probe_pictures:u64,pub probe_empty:u64,pub probe_skipped:u64,pub arm_calls:[u64;4],pub arm_pictures:[u64;4],pub arm_us:[u64;4],pub arm_wait_us:[u64;4],pub one_pending:u64}
  #[cfg(test)]mod pull_tests{
  use super::*;
  #[test]fn warmup_and_bounds(){assert!(!pull_candidate(15,3));assert!(!pull_candidate(16,2));assert!(pull_candidate(16,3));assert!(!pull_candidate(99,9));}
  #[test]fn deadline_and_real_input_priority(){assert!(pull_budget(16667,4000,0,PULL_DELAY_US));assert!(!pull_budget(16667,7000,0,PULL_DELAY_US));assert!(!pull_budget(33333,0,1,0));assert!(!pull_budget(0,0,0,0));assert!(pull_budget(33333,20000,0,2000));}
  }
 
-#[derive(Default)]pub(crate) struct PullProbe{next:u64,misses:u8}
+// B382: bounded per-decoder learning for 30 FPS only. Probe outcomes
+// are retained per delay; periodic exploration avoids locking into a bad arm.
+pub(crate) const PROBE_DELAYS:[u64;4]=[8_000,12_000,5_000,16_000];
+#[derive(Default,Clone,Copy)]struct ProbeArm{n:u32,good:u32}
+#[derive(Default)]pub(crate) struct PullProbe{next:u64,misses:u8,attempts:u32,arms:[ProbeArm;4]}
 impl PullProbe{
- pub fn delay(&self,seq:u64,pending:usize,period:u64,raw:Option<u64>)->Option<(u64,bool)>{
+ pub fn delay(&self,seq:u64,pending:usize,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{
   if pull_candidate(seq,pending){return Some((PULL_DELAY_US,false));}
-  if seq>=32&&pending==2&&period==33_333&&raw.is_some_and(|p|(27_000..=40_000).contains(&p))&&seq>=self.next{
-   Some(([8_000,12_000,5_000,8_000][self.misses as usize%4],true))
-  }else{None}
+  if seq<32||pending!=2||period!=33_333||!raw.is_some_and(|p|(27_000..=40_000).contains(&p))||seq<self.next{return None;}
+  let budget=period.saturating_sub(age).saturating_sub(PULL_BUDGET_US);
+  let mut best=None;
+  for i in 0..PROBE_DELAYS.len(){
+   if PROBE_DELAYS[i]>budget{continue;}
+   let a=self.arms[i];
+   // First sample each feasible arm, then explore the least sampled every fourth call.
+   let rank=if a.n==0{(2u32,0u32)}else if self.attempts%4==0{(1,u32::MAX-a.n)}else{(0,(a.good+1)*1000/(a.n+4))};
+   if best.is_none_or(|(_,score)|rank>score){best=Some((i,rank));}
+  }
+  best.map(|(i,_)|(PROBE_DELAYS[i],true))
  }
- pub fn observe(&mut self,seq:u64,success:bool,call_us:u64){
-  if success&&call_us<=PULL_BUDGET_US{self.misses=0;self.next=seq.saturating_add(2);}
-  else{self.misses=self.misses.saturating_add(1);self.next=seq.saturating_add(8u64<<self.misses.saturating_sub(1).min(3));}
+ pub fn observe(&mut self,seq:u64,delay:u64,success:bool,call_us:u64){
+  if let Some(i)=PROBE_DELAYS.iter().position(|&x|x==delay){
+   let a=&mut self.arms[i];if a.n>=64{a.n/=2;a.good/=2;}a.n+=1;
+   if success&&call_us<=PULL_BUDGET_US{a.good+=1;}
+  }
+  self.attempts=self.attempts.saturating_add(1);
+  if call_us>PULL_BUDGET_US{self.misses=5;self.next=seq.saturating_add(64);}
+  else if success{self.misses=0;self.next=seq.saturating_add(1);}
+  else{self.misses=self.misses.saturating_add(1);self.next=seq.saturating_add(2u64<<self.misses.saturating_sub(1).min(4));}
  }
 }
 pub(crate) fn recovery_floor_us(period:u64,seq:u64,queued:usize,age:u64)->u64{
  if period==33_333&&seq>=16&&queued>=2&&age>=66_666{period*85/100}else{startup_floor_us(period,seq)}
 }
-#[cfg(test)]mod b411_tests{
+#[cfg(test)]mod b382_tests{
  use super::*;
- #[test]fn probe_backoff(){let mut p=PullProbe::default();assert_eq!(p.delay(32,3,16667,Some(16667)),Some((2000,false)));assert_eq!(p.delay(32,2,16667,Some(16667)),None);assert_eq!(p.delay(32,2,33333,Some(33333)),Some((8000,true)));p.observe(32,false,5000);assert_eq!(p.delay(39,2,33333,Some(33333)),None);assert_eq!(p.delay(40,2,33333,Some(33333)),Some((12000,true)));p.observe(40,false,5000);assert_eq!(p.delay(55,2,33333,Some(33333)),None);assert_eq!(p.delay(56,2,33333,Some(33333)),Some((5000,true)));p.observe(56,true,2000);assert_eq!(p.delay(58,2,33333,Some(33333)),Some((8000,true)));assert_eq!(p.delay(58,1,33333,Some(33333)),None);assert_eq!(p.delay(58,2,33333,Some(16667)),None);}
+ #[test]fn only_confirmed_slow_stream_probes(){
+ let p=PullProbe::default();assert_eq!(p.delay(32,3,16667,Some(16667),0),Some((2000,false)));
+ assert_eq!(p.delay(32,2,16667,Some(16667),0),None);assert_eq!(p.delay(32,2,33333,Some(16667),0),None);
+ assert_eq!(p.delay(32,1,33333,Some(33333),0),None);assert_eq!(p.delay(31,2,33333,Some(33333),0),None);
+ assert_eq!(p.delay(32,2,33333,Some(33333),0),Some((8000,true)));
+ assert_eq!(p.delay(32,2,33333,Some(33333),18_000),Some((5000,true)));
+ assert_eq!(p.delay(32,2,33333,Some(33333),21_000),None);
+ }
+ #[test]fn learns_and_retries_after_success(){
+ let mut p=PullProbe::default();p.observe(32,8000,false,4000);assert_eq!(p.delay(33,2,33333,Some(33333),0),None);
+ assert_eq!(p.delay(34,2,33333,Some(33333),0),Some((12000,true)));p.observe(34,12000,true,2000);
+ assert_eq!(p.delay(35,2,33333,Some(33333),0),Some((5000,true)));p.observe(35,5000,false,3000);
+ assert_eq!(p.delay(37,2,33333,Some(33333),0),Some((16000,true)));p.observe(37,16000,false,3000);
+ // Fourth outcome explores least-used; next exploitation selects successful 12ms.
+ let (v,_)=p.delay(41,2,33333,Some(33333),0).unwrap();p.observe(41,v,false,3000);
+ assert_eq!(p.delay(49,2,33333,Some(33333),0),Some((12000,true)));
+ p.observe(49,12000,true,9000);assert_eq!(p.delay(112,2,33333,Some(33333),0),None);
+ assert!(p.delay(113,2,33333,Some(33333),0).is_some());
+ }
  #[test]fn catchup(){assert_eq!(recovery_floor_us(33333,100,2,66666),28333);assert_eq!(recovery_floor_us(33333,100,1,100000),29999);assert_eq!(recovery_floor_us(16667,100,5,100000),15000);assert_eq!(recovery_floor_us(33333,1,5,100000),33333);}
 }

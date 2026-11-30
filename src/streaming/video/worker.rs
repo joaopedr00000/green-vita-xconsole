@@ -169,7 +169,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B411_ADAPTIVE_30");
+    crate::diagnostics::step("decoder_pull_mode","B382_LEARNED_30");
 
 
     loop {
@@ -313,14 +313,24 @@ fn decode_queued_access_unit(
     if d.generation_changed(access_unit.generation){return;}
     use super::timing::pull_budget;
     let period=access_unit.feed_period_us;
-    let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us)else{return;};
     let age=||access_unit.queued_at.elapsed().as_micros() as u64;
+    let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us,age())else{return;};
     if !pull_budget(period,age(),access_units.len(),delay){d.pull_skipped(probe);return;}
-    std::thread::sleep(std::time::Duration::from_micros(delay));
+    let wait_started=Instant::now();
+    if probe{
+        // Cancel long speculative waits as soon as real input arrives. No spin.
+        loop{
+            let left=delay.saturating_sub(wait_started.elapsed().as_micros() as u64);
+            if left==0{break;}
+            if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),left){d.pull_skipped(true);return;}
+            std::thread::sleep(std::time::Duration::from_micros(left.min(2_000)));
+        }
+    }else{std::thread::sleep(std::time::Duration::from_micros(delay));}
+    let actual_wait=wait_started.elapsed().as_micros() as u64;
     if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped(probe);return;}
     let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
     if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
-    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe)));
+    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait)));
     match pulled{
         Ok(Ok(Some(t))) if t.generation==generation.load(Ordering::Acquire)=>{
             let done=Instant::now();metrics::METRICS.decoded.fetch_add(1,Ordering::Relaxed);
