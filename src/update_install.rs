@@ -3,7 +3,7 @@ use anyhow::{Context,Result,ensure,bail};
 use serde::{Serialize,Deserialize};
 use std::{fs::{self,File,OpenOptions},io::Write,path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 use crate::update_package::{self as pkg,Entry,FILES};
-const ROOT:&str="ux0:data/green-vita/DirectUpdate";
+const ROOT:&str="ux0:data/green-vita/DirectUpdateV2";
 const LIVE:&str="ux0:app/GREENVITA";
 const CURRENT:&str=concat!("v",env!("CARGO_PKG_VERSION"));
 static REQUEST:AtomicBool=AtomicBool::new(false);
@@ -40,20 +40,20 @@ fn unmount()->Result<()>{#[cfg(target_os="vita")]{let r=unsafe{sceAppMgrUmount(c
 fn restart()->Result<()>{#[cfg(target_os="vita")]{let r=unsafe{sceAppMgrLoadExec(c"app0:eboot.bin".as_ptr(),std::ptr::null(),std::ptr::null())};bail!("restart returned {r:#x}")}#[cfg(not(target_os="vita"))]{bail!("Vita required")}}
 fn missing(p:&Path)->bool{fs::metadata(p).is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound)}
 fn write_new(p:&Path,b:&[u8])->Result<()>{let mut f=OpenOptions::new().write(true).create_new(true).open(p)?;f.write_all(b)?;f.sync_all()?;Ok(())}
-fn read()->Result<Journal>{let j:Journal=serde_json::from_slice(&pkg::small(&journal(),pkg::HEADER)?)?;ensure!(pkg::rank(&j.version).is_some()&&j.old.len()==3&&j.new.len()==3,"invalid journal");for(i,name)in FILES.iter().enumerate(){for e in [&j.old[i],&j.new[i]]{ensure!(e.name==*name&&e.size>0&&e.size<=pkg::LIMIT&&pkg::valid_hash(&e.sha256),"invalid journal entry");}}Ok(j)}
+fn read()->Result<Journal>{let j:Journal=serde_json::from_slice(&pkg::small(&journal(),pkg::HEADER)?)?;ensure!(pkg::rank(&j.version).is_some()&&j.old.len()==FILES.len()&&j.new.len()==FILES.len(),"invalid journal");for(i,name)in FILES.iter().enumerate(){for e in [&j.old[i],&j.new[i]]{ensure!(e.name==*name&&e.size>0&&e.size<=pkg::LIMIT&&pkg::valid_hash(&e.sha256),"invalid journal entry");}}Ok(j)}
 fn all(es:&[Entry])->bool{es.iter().enumerate().all(|(i,e)|pkg::matches(&live(i),e))}
 fn backup(j:&Journal)->bool{j.old.iter().enumerate().all(|(i,e)|pkg::matches(&slot("old",i),e))&&pkg::title(&slot("old",0)).is_ok()}
-fn known(j:&Journal)->bool{(0..3).all(|i|missing(&live(i))||pkg::matches(&live(i),&j.old[i])||pkg::matches(&live(i),&j.new[i]))}
-fn owned()->bool{pkg::small(&root().join("owner"),64).is_ok_and(|b|b==b"GREENVITA-DIRECT-V1\n")}
+fn known(j:&Journal)->bool{(0..FILES.len()).all(|i|missing(&live(i))||pkg::matches(&live(i),&j.old[i])||pkg::matches(&live(i),&j.new[i]))}
+fn owned()->bool{pkg::small(&root().join("owner"),64).is_ok_and(|b|b==b"GREENVITA-DIRECT-V2\n")}
 fn clean()->Result<()>{
  ensure!(owned(),"unowned staging directory");let mut names=vec!["package.bin".to_owned(),"pending.json".to_owned(),"pending.tmp".to_owned(),"owner".to_owned()];
- for p in ["old","new","park","restore","discard"]{for i in 0..3{names.push(format!("{p}{i}"));}}
+ for p in ["old","new","park","restore","discard"]{for i in 0..FILES.len(){names.push(format!("{p}{i}"));}}
  for e in fs::read_dir(root())?{let e=e?;ensure!(names.contains(&e.file_name().to_string_lossy().into_owned())&&e.file_type()?.is_file(),"unknown staging content");}
  if journal().is_file(){fs::remove_file(journal())?;sync_disk()?;}
  for n in names{if n=="owner"{continue;}let p=root().join(n);if !missing(&p){fs::remove_file(p)?;}}
  fs::remove_file(root().join("owner"))?;fs::remove_dir(root())?;sync_disk()
 }
-pub(crate) fn begin()->Result<PathBuf>{ensure!(!blocked(),"previous update requires attention");fs::create_dir_all("ux0:data/green-vita")?;fs::create_dir(root()).context("existing staging directory")?;write_new(&root().join("owner"),b"GREENVITA-DIRECT-V1\n")?;Ok(root().join("package.bin"))}
+pub(crate) fn begin()->Result<PathBuf>{ensure!(!blocked(),"previous update requires attention");fs::create_dir_all("ux0:data/green-vita")?;fs::create_dir(root()).context("existing staging directory")?;write_new(&root().join("owner"),b"GREENVITA-DIRECT-V2\n")?;Ok(root().join("package.bin"))}
 pub(crate) fn abort_stage(){if owned()&&missing(&journal()){let _=clean();}}
 pub(crate) fn prepare(tag:&str,flag:&AtomicBool)->Result<()>{
  ensure!(owned()&&missing(&journal())&&pkg::rank(tag)>pkg::rank(CURRENT),"unsafe update");
@@ -74,14 +74,14 @@ fn swap(from:&Path,to:&Path,park:&Path,incoming:&Entry,outgoing:&Entry)->Result<
 }
 fn restore(j:&Journal)->Result<()>{
  ensure!(backup(j)&&known(j),"unknown installed file; refusing overwrite");
- for i in [2,1,0]{if pkg::matches(&live(i),&j.old[i]){continue;}let t=slot("restore",i);if missing(&t){pkg::copy_part(&slot("old",i),&t,&j.old[i])?;}ensure!(pkg::matches(&t,&j.old[i]),"restore verification failed");
+ for i in (0..FILES.len()).rev(){if pkg::matches(&live(i),&j.old[i]){continue;}let t=slot("restore",i);if missing(&t){pkg::copy_part(&slot("old",i),&t,&j.old[i])?;}ensure!(pkg::matches(&t,&j.old[i]),"restore verification failed");
  if missing(&live(i)){rename(&t,&live(i))?;}else{swap(&t,&live(i),&slot("discard",i),&j.old[i],&j.new[i])?;}sync_disk()?;}
  ensure!(all(&j.old),"rollback incomplete");Ok(())
 }
 pub(crate) fn finish()->Result<()>{
  ensure!(requested()&&owned(),"invalid request");let j=read()?;ensure!(pkg::rank(&j.version)>pkg::rank(CURRENT)&&all(&j.old)&&backup(&j),"transaction changed");
  ensure!(j.new.iter().enumerate().all(|(i,e)|pkg::matches(&slot("new",i),e))&&pkg::title(&slot("new",0)).is_ok(),"new files changed");unmount()?;
- let r=(||->Result<()>{for i in 0..3{swap(&slot("new",i),&live(i),&slot("park",i),&j.new[i],&j.old[i])?;sync_disk()?;}ensure!(all(&j.new),"post-install verification failed");restart()})();
+ let r=(||->Result<()>{for i in 0..FILES.len(){swap(&slot("new",i),&live(i),&slot("park",i),&j.new[i],&j.old[i])?;sync_disk()?;}ensure!(all(&j.new),"post-install verification failed");restart()})();
  eprintln!("update commit/restart failed: {r:?}");restore(&j).context("rollback failed; reinstall official VPK with VitaShell")?;let _=restart();bail!("update rolled back; reopen GreenVita")
 }
 pub(crate) fn startup()->Result<()>{
@@ -106,11 +106,11 @@ pub(crate) fn confirm_display(){if !CONFIRM.swap(false,Ordering::AcqRel){return;
  }
  fn make_stage(tag:&str)->Journal{
   let p=begin().unwrap();
-  let new=[sfo(),vec![7u8;100001],vec![8u8;100002]];
+  let new=[sfo(),vec![8u8;100002]];
   let files:Vec<Entry>=new.iter().zip(FILES).map(|(b,n)|Entry{name:n.into(),size:b.len()as u64,sha256:pkg::hex(ring::digest::digest(&ring::digest::SHA256,b).as_ref())}).collect();
   let resources=["sce_sys/icon0.png","sce_sys/livearea/contents/template.xml"].iter().map(|n|pkg::entry(&Path::new(LIVE).join(n),n).unwrap()).collect();
   let m=Manifest{version:tag.into(),files,resources};
-  let raw=serde_json::to_vec(&m).unwrap();let mut f=File::create(p).unwrap();f.write_all(b"GVUPD01\0").unwrap();f.write_all(&(raw.len()as u32).to_le_bytes()).unwrap();f.write_all(&raw).unwrap();for b in &new{f.write_all(b).unwrap();}drop(f);
+  let raw=serde_json::to_vec(&m).unwrap();let mut f=File::create(p).unwrap();f.write_all(b"GVUPD02\0").unwrap();f.write_all(&(raw.len()as u32).to_le_bytes()).unwrap();f.write_all(&raw).unwrap();for b in &new{f.write_all(b).unwrap();}drop(f);
   prepare(tag,&AtomicBool::new(false)).unwrap();read().unwrap()
  }
  #[test]fn transaction_cancel_mixed_rollback_and_confirm(){
@@ -120,7 +120,7 @@ pub(crate) fn confirm_display(){if !CONFIRM.swap(false,Ordering::AcqRel){return;
   struct Guard(PathBuf,PathBuf);impl Drop for Guard{fn drop(&mut self){let _=std::env::set_current_dir(&self.0);let _=fs::remove_dir_all(&self.1);}}
   let _g=Guard(cwd,dir.clone());std::env::set_current_dir(&dir).unwrap();
   fs::create_dir_all(Path::new(LIVE).join("sce_sys/livearea/contents")).unwrap();
-  fs::write(live(0),sfo()).unwrap();fs::write(live(1),vec![1u8;100001]).unwrap();fs::write(live(2),vec![2u8;100002]).unwrap();
+  fs::write(live(0),sfo()).unwrap();fs::write(live(1),vec![2u8;100002]).unwrap();
   fs::write(Path::new(LIVE).join("sce_sys/icon0.png"),b"icon").unwrap();fs::write(Path::new(LIVE).join("sce_sys/livearea/contents/template.xml"),b"xml").unwrap();
   // Derive a strictly newer release from the tested binary, not a fixed beta.
   let (major,minor,patch,stable,beta)=pkg::rank(CURRENT).expect("valid current version");
@@ -131,8 +131,8 @@ pub(crate) fn confirm_display(){if !CONFIRM.swap(false,Ordering::AcqRel){return;
   begin().unwrap();assert!(prepare(CURRENT,&AtomicBool::new(false)).is_err());abort_stage();assert!(missing(&root()));
   let j=make_stage(tag);assert!(all(&j.old)&&backup(&j));cancel_ready().unwrap();assert!(missing(&root())&&all(&j.old));
   let j=make_stage(tag);swap(&slot("new",1),&live(1),&slot("park",1),&j.new[1],&j.old[1]).unwrap();assert!(!all(&j.old)&&known(&j));
-  fs::write(live(2),b"unknown").unwrap();assert!(restore(&j).is_err());assert_eq!(fs::read(live(2)).unwrap(),b"unknown");
-  fs::remove_file(live(2)).unwrap();restore(&j).unwrap();assert!(all(&j.old));clean().unwrap();
-  let j=make_stage(tag);for i in 0..3{swap(&slot("new",i),&live(i),&slot("park",i),&j.new[i],&j.old[i]).unwrap();}assert!(all(&j.new)&&backup(&j));clean().unwrap();assert!(missing(&root())&&all(&j.new));
+  fs::write(live(0),b"unknown").unwrap();assert!(restore(&j).is_err());assert_eq!(fs::read(live(0)).unwrap(),b"unknown");
+  fs::remove_file(live(0)).unwrap();restore(&j).unwrap();assert!(all(&j.old));clean().unwrap();
+  let j=make_stage(tag);for i in 0..FILES.len(){swap(&slot("new",i),&live(i),&slot("park",i),&j.new[i],&j.old[i]).unwrap();}assert!(all(&j.new)&&backup(&j));clean().unwrap();assert!(missing(&root())&&all(&j.new));
  }
 }

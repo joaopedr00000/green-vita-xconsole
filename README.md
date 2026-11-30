@@ -26,7 +26,7 @@
 You need a homebrew-enabled PS Vita with VitaShell and an Xbox account that has
 access to Xbox Cloud Gaming.
 
-1. Download `green-vita.vpk` from the [latest official release](https://github.com/joaopedr00000/green-vita-xconsole/releases/latest). [v0.3.6](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.6) remains available for rollback. Existing v0.3.7 beta users can also use the built-in updater.
+1. Download `green-vita.vpk` from the [latest official release](https://github.com/joaopedr00000/green-vita-xconsole/releases/latest). [v0.3.6](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.6) remains available for rollback. For the transition from 0.3.7 or 0.3.8 betas, install the full 0.3.8 VPK once using VitaShell (the old updater expects two engines). Future compatible updates use the new single-engine updater.
 2. Transfer the VPK to the Vita.
 3. Install it with VitaShell.
 4. Launch GreenVita and complete the device-code sign-in.
@@ -40,6 +40,10 @@ access to Xbox Cloud Gaming.
 This fork keeps the original GreenVita interface, settings, controller support, xCloud and xHome features. When connecting to Xbox Cloud Gaming, it automatically tries the `xgpuconsole` offering with Xbox One client metadata and silently falls back to the original `xgpuweb`/`xgpuwebf2p` connection when the console attempt fails. The console attempt is **experimental** and does not provide genuine Xbox hardware authentication, guarantee game compatibility or bypass Microsoft's server-side access controls.
 
 The original source project is [Day-OS/green-vita](https://github.com/Day-OS/green-vita). This fork includes the extra console-offering experiment and optional adaptive streaming profiles (6/10/15 Mbps requested RTCP REMB), video jitter diagnostics, adaptive audio buffering and manual session restart. Console-only games are not confirmed playable.
+
+## 0.3.8 — Modern-only, adaptive 30 FPS decoder recovery
+
+Build 386 retains the physical Vita-tested B385 streaming policy: latency-weighted AVCDEC pulls at 12–16 ms for confirmed 30 FPS, guarded 60 FPS pulls, 720p input and direct BGR565 output. Session archives and separate cadence-specific benchmarks are in `ux0:data/green-vita/diagnostics-sessions/`. The bundled Legacy executable and switch menu are removed; old data is preserved. The single-engine direct-update format is V2. One manual VPK installation is required to cross from earlier dual-engine builds. B385 reference local pipeline averages: 67.14 ms at 30 FPS and 46.48 ms at 60 FPS, not end-to-end latency. See [release notes](docs/releases/v0.3.8.md).
 
 ## 0.3.7 — Global AVCDEC Pull
 

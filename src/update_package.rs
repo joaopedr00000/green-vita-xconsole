@@ -2,7 +2,7 @@
 use anyhow::{Result,ensure,Context};
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeSet,fs::{self,File,OpenOptions},io::{Read,Write},path::Path};
-pub(crate) const FILES:[&str;3]=["sce_sys/param.sfo","legacy.self","eboot.bin"];
+pub(crate) const FILES:[&str;2]=["sce_sys/param.sfo","eboot.bin"];
 pub(crate) const LIMIT:u64=128*1024*1024;
 pub(crate) const HEADER:usize=64*1024;
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
@@ -43,15 +43,16 @@ fn sfo_value(b:&[u8],key:&str)->Option<String>{
 }
 pub(crate) fn title(p:&Path)->Result<String>{let b=small(p,8192)?;ensure!(sfo_value(&b,"TITLE_ID").as_deref()==Some("GREENVITA"),"wrong TITLE_ID");let v=sfo_value(&b,"APP_VER").context("missing APP_VER")?;ensure!(v.len()==5&&v.as_bytes()[2]==b'.'&&v.bytes().enumerate().all(|(i,b)|i==2||b.is_ascii_digit()),"invalid APP_VER");Ok(v)}
 pub(crate) fn validate(m:&Manifest,tag:&str)->Result<()>{
-    ensure!(m.version==tag&&rank(tag).is_some(),"version mismatch");ensure!(m.files.len()==3&&m.resources.len()<=256,"invalid manifest count");
+    ensure!(m.version==tag&&rank(tag).is_some(),"version mismatch");ensure!(m.files.len()==FILES.len()&&m.resources.len()<=256,"invalid manifest count");
     let mut total=0u64;let mut seen=BTreeSet::new();
     for(i,e)in m.files.iter().enumerate(){ensure!(e.name==FILES[i],"invalid executable order");}
     for e in m.files.iter().chain(&m.resources){ensure!(safe_path(&e.name)&&seen.insert(e.name.to_ascii_lowercase())&&valid_hash(&e.sha256)&&e.size>0&&e.size<=LIMIT,"invalid manifest entry");total=total.checked_add(e.size).context("overflow")?;ensure!(total<=LIMIT,"package limit");}
     ensure!(m.files[0].size<=8192&&m.files[1..].iter().all(|e|e.size>100000),"invalid executable sizes");
+    ensure!(!m.resources.iter().any(|e|e.name.eq_ignore_ascii_case("legacy.self")),"legacy executable forbidden");
     ensure!(m.resources.iter().any(|e|e.name=="sce_sys/icon0.png")&&m.resources.iter().any(|e|e.name=="sce_sys/livearea/contents/template.xml"),"missing resources");Ok(())
 }
 pub(crate) fn manifest(f:&mut File,tag:&str)->Result<Manifest>{
-    let mut magic=[0;8];f.read_exact(&mut magic)?;ensure!(&magic==b"GVUPD01\0","wrong format");let mut len=[0;4];f.read_exact(&mut len)?;let len=u32::from_le_bytes(len)as usize;ensure!((1..=HEADER).contains(&len),"invalid header");let mut raw=vec![0;len];f.read_exact(&mut raw)?;
+    let mut magic=[0;8];f.read_exact(&mut magic)?;ensure!(&magic==b"GVUPD02\0","wrong format");let mut len=[0;4];f.read_exact(&mut len)?;let len=u32::from_le_bytes(len)as usize;ensure!((1..=HEADER).contains(&len),"invalid header");let mut raw=vec![0;len];f.read_exact(&mut raw)?;
     let m:Manifest=serde_json::from_slice(&raw)?;validate(&m,tag)?;let expected=12+len as u64+m.files.iter().map(|e|e.size).sum::<u64>();ensure!(expected==f.metadata()?.len()&&expected<=LIMIT,"invalid package length");Ok(m)
 }
 pub(crate) fn write_part(src:&mut impl Read,dst:&Path,e:&Entry)->Result<()>{

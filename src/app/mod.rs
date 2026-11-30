@@ -38,10 +38,7 @@ pub struct App {
     pub(crate) title_search_query: String,
     pub(crate) favorites_only: bool,
     pub(crate) favorites: std::collections::BTreeSet<String>,
-    pub(crate) legacy_yes: bool,
     pub(crate) settings_category: u8,
-    pub(crate) legacy_confirm: bool,
-    pub(crate) legacy_status: String,
     pub(crate) title_search_requested: bool,
     pub(crate) artwork_focus: Option<(String, Instant)>,
     pub(crate) artwork_retry: HashMap<(String, crate::api::catalog::worker::ImageKind), Instant>,
@@ -64,7 +61,7 @@ impl App {
             menu: MenuState::default(),
             title_initial_overlay: None,
             title_search_query: String::new(),
-            favorites_only:false,favorites:crate::favorites::load(),settings_category:0,legacy_confirm:false,legacy_yes:false,legacy_status:String::new(),
+            favorites_only:false,favorites:crate::favorites::load(),settings_category:0,
             title_search_requested: false,
             artwork_focus: None,
             artwork_retry: HashMap::new(),
@@ -136,5 +133,5 @@ impl App {
 
 impl App{
  pub(crate) fn update_idle(&self)->bool{match &self.state{AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}=>true,AppState::Settings{return_to,..}=>matches!(return_to.as_ref(),AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}),_=>false}}
- pub(crate) fn tick_update(&mut self){use crate::updates::Phase;if !self.update_idle()||crate::legacy::requested(){return;}match self.updater.report().phase{Phase::Available if self.settings.update_automatic&&!self.legacy_confirm=>self.updater.download(),Phase::Ready=>{if self.updater.cancelled(){self.updater.cancel_ready();}else{crate::update_install::request();}},_=>{}}}
+ pub(crate) fn tick_update(&mut self){use crate::updates::Phase;if !self.update_idle(){return;}match self.updater.report().phase{Phase::Available if self.settings.update_automatic=>self.updater.download(),Phase::Ready=>{if self.updater.cancelled(){self.updater.cancel_ready();}else{crate::update_install::request();}},_=>{}}}
 }

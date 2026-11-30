@@ -17,7 +17,6 @@ mod streaming;
 mod updates;
 mod update_package;
 mod update_install;
-mod legacy;
 mod favorites;
 
 use api_xbox::api::{
@@ -54,10 +53,8 @@ mod fs_utils {
 fn main() -> anyhow::Result<()> {
     storage_migration::startup()?;
     update_install::startup()?;
-    legacy::boot();
     run_app()?;
     if update_install::requested(){return update_install::finish();}
-    if legacy::requested(){legacy::finish().map_err(anyhow::Error::msg)?;}
     Ok(())
 }
 fn run_app()->anyhow::Result<()>{

@@ -5,7 +5,7 @@ use crate::{update_install as install,update_package as pkg};
 const CURRENT:&str=concat!("v",env!("CARGO_PKG_VERSION"));
 const API:&str="https://api.github.com/repos/joaopedr00000/green-vita-xconsole/releases?per_page=30";
 const BASE:&str="https://github.com/joaopedr00000/green-vita-xconsole/releases/download";
-const ASSET:&str="green-vita-update.bin";
+const ASSET:&str="green-vita-update-v2.bin";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Phase{Idle,Checking,Current,Available,Downloading,Preparing,Ready,Cancelled,Error,Manual}
 #[derive(Clone,Debug)]
@@ -14,7 +14,7 @@ impl Default for Report{fn default()->Self{Self{phase:Phase::Idle,tag:String::ne
 #[derive(Clone)]
 pub(crate) struct Updater{state:Arc<Mutex<Report>>,cancel:Arc<AtomicBool>}
 fn client()->Result<reqwest::Client>{Ok(reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(300))
- .redirect(reqwest::redirect::Policy::custom(|a|{let u=a.url();if a.previous().len()>=5||u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.port_or_known_default()!=Some(443)||!matches!(u.host_str(),Some("github.com"|"api.github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com")){a.error("update redirect rejected")}else{a.follow()}})).user_agent("GreenVita-Updater/1").build()?)}
+ .redirect(reqwest::redirect::Policy::custom(|a|{let u=a.url();if a.previous().len()>=5||u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.port_or_known_default()!=Some(443)||!matches!(u.host_str(),Some("github.com"|"api.github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com")){a.error("update redirect rejected")}else{a.follow()}})).user_agent("GreenVita-Updater/2").build()?)}
 async fn small(c:&reqwest::Client,url:&str,max:usize)->Result<Vec<u8>>{
  let mut r=c.get(url).send().await?.error_for_status()?;let mut out=Vec::new();while let Some(chunk)=r.chunk().await?{ensure!(chunk.len()<=max-out.len(),"oversize response");out.extend_from_slice(&chunk);}Ok(out)
 }
@@ -26,7 +26,7 @@ fn candidate(data:&serde_json::Value,beta:bool)->Option<Report>{
   let Some(assets)=r.get("assets").and_then(|v|v.as_array())else{continue;};
   let uploaded=|name:&str|assets.iter().filter(|a|a.get("name").and_then(|v|v.as_str())==Some(name)&&a.get("state").and_then(|v|v.as_str())==Some("uploaded")).collect::<Vec<_>>();
   if uploaded("green-vita.vpk").len()!=1||uploaded("green-vita.vpk.sha256").len()!=1{continue;}
-  let packages=uploaded(ASSET);let sums=uploaded("green-vita-update.bin.sha256");
+  let packages=uploaded(ASSET);let sums=uploaded("green-vita-update-v2.bin.sha256");
   let size=if packages.len()==1&&sums.len()==1{packages[0].get("size").and_then(|v|v.as_u64()).filter(|n|*n>0&&*n<=pkg::LIMIT).unwrap_or(0)}else{0};
   if best.as_ref().is_some_and(|(old,_)|*old>=rank){continue;}
   let notes=r.get("body").and_then(|v|v.as_str()).unwrap_or("").chars().take(1200).collect::<String>();
