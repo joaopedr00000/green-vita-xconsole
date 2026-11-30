@@ -172,7 +172,18 @@ impl ModernDecoder {
     /// Up to three independent output surfaces using the public array API.
     /// The backing ES includes an initialized tail, but es.size excludes it.
     pub(super) fn decode_input(&mut self,es:&mut [u8],size:u32,pts:u64,dts:u64,targets:&[VideoTextureTarget])->Result<[Option<(u64,usize)>;3]>{
-        if !(1..=3).contains(&targets.len())||size==0||es.len().saturating_sub(size as usize)<64{bail!("invalid lab buffers");}
+        if size==0{bail!("zero size requires explicit pull_picture");}
+        self.decode_impl(es,size,pts,dts,targets,false)
+    }
+    /// Experimental empty-unit pull: no new compressed picture or timestamp.
+    /// Copy last submitted PTS/DTS as in the Vitaki public API experiment.
+    /// A null ES pointer is passed only through this explicit lab entry point.
+    pub(super) fn pull_picture(&mut self,pts:u64,dts:u64,target:VideoTextureTarget)->Result<Option<u64>>{
+        let r=self.decode_impl(&mut [],0,pts,dts,&[target],true)?;
+        Ok(r[0].map(|(id,_)|id))
+    }
+    fn decode_impl(&mut self,es:&mut [u8],size:u32,pts:u64,dts:u64,targets:&[VideoTextureTarget],pull:bool)->Result<[Option<(u64,usize)>;3]>{
+        if !(1..=3).contains(&targets.len())||(!pull&&(size==0||es.len().saturating_sub(size as usize)<64))||(pull&&(size!=0||!es.is_empty()||targets.len()!=1)){bail!("invalid lab buffers");}
         for (i,t) in targets.iter().enumerate(){
             if t.ptr==0||t.pitch%2!=0||t.pitch/2<self.width||t.pitch.checked_mul(self.height).is_none_or(|n|n>t.capacity){bail!("invalid output target");}
             for u in &targets[..i]{if t.ptr<u.ptr.saturating_add(u.capacity as usize)&&u.ptr<t.ptr.saturating_add(t.capacity as usize){bail!("overlapping output slots");}}
@@ -181,7 +192,7 @@ impl ModernDecoder {
             let au=SceAvcdecAu{
                 pts:SceVideodecTimeStamp{upper:(pts>>32)as u32,lower:pts as u32},
                 dts:SceVideodecTimeStamp{upper:(dts>>32)as u32,lower:dts as u32},
-                es:SceAvcdecBuf{pBuf:es.as_mut_ptr().cast::<c_void>(),size},
+                es:SceAvcdecBuf{pBuf:if pull{std::ptr::null_mut()}else{es.as_mut_ptr().cast::<c_void>()},size},
             };
             let mut pictures:[SceAvcdecPicture;3]=std::array::from_fn(|i|{
                 let t=targets[i.min(targets.len()-1)];
@@ -212,6 +223,7 @@ impl ModernDecoder {
                 info: std::mem::zeroed(),
             }
             });
+            if pull{pictures[0].info.pts.upper=u32::MAX;pictures[0].info.pts.lower=u32::MAX;}
             let mut pointers:[*mut SceAvcdecPicture;3]=std::array::from_fn(|i|&mut pictures[i] as *mut SceAvcdecPicture);
             let original=pointers;
             let mut array=SceAvcdecArrayPicture{numOfOutput:0,numOfElm:targets.len() as _,pPicture:pointers.as_mut_ptr()};
@@ -224,6 +236,7 @@ impl ModernDecoder {
                 let Some(slot)=original[..targets.len()].iter().position(|&p|p==pointers[k])else{bail!("unknown picture pointer");};
                 if seen[slot]{bail!("duplicate picture pointer");}seen[slot]=true;
                 let pic=&pictures[slot];let target=targets[slot];
+                if pull&&pic.info.pts.upper==u32::MAX&&pic.info.pts.lower==u32::MAX{bail!("pull returned unchanged PTS sentinel");}
                 if pic.frame.pPicture[0] as usize!=target.ptr||pic.frame.framePitch.checked_mul(2)!=Some(target.pitch){bail!("output pointer or pitch changed");}
                 let color=[pic.info.colourPrimaries,pic.info.transferCharacteristics,pic.info.matrixCoefficients,pic.info.videoFullRangeFlag];
                 if self.last_color_info!=Some(color){crate::diagnostics::decoder_color_info(color,0);self.last_color_info=Some(color);}

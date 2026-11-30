@@ -55,3 +55,26 @@ mod b408_tests {
  #[test]fn slow_start_boundary(){for (flow,n) in [(Flow::StartSlow8,8),(Flow::StartSlow16,16),(Flow::StartSlow32,32)]{assert_eq!(flow.fps(n-1,60),30);assert_eq!(flow.fps(n,60),60);assert_eq!(flow.gap(n,60,None),16666);}}
  #[test]fn new_pacing(){assert_eq!(min_gap(Pace::StartupGap(33333,8),60,7,0),33333);assert_eq!(min_gap(Pace::StartupGap(33333,8),60,8,0),0);assert_eq!(min_gap(Pace::Floor(50),30,16,0),16666);assert_eq!(min_gap(Pace::Floor(65),30,16,0),21666);assert_eq!(min_gap(Pace::TransitionGap(50000),30,120,0),0);}
 }
+
+// B410 pull scheduler: never inserts an artificial PTS or submits a real AU early.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum Pull{Off,Floor{hold:usize,delay:u64},End{delay:u64},Recovery{extra:usize,delay:u64}}
+impl Pull{
+ pub fn delay(self)->u64{match self{Self::Off=>0,Self::Floor{delay,..}|Self::End{delay}|Self::Recovery{delay,..}=>delay}}
+ pub fn permits(self,submitted:usize,count:usize,pending:usize,fps:u64)->bool{
+  if pending==0{return false;}
+  match self{
+   Self::Off=>false,
+   Self::End{..}=>submitted==count,
+   Self::Floor{hold,..}=>submitted>=16&&pending>hold,
+   Self::Recovery{extra,..}=>submitted>=16&&pending>(if fps==60{3}else{2})+extra
+  }
+ }
+ pub fn max_attempts(self)->usize{if matches!(self,Self::End{..}){4}else{1}}
+}
+#[cfg(test)]mod b410_tests{
+ use super::*;
+ #[test]fn pulls_never_count_as_input(){let p=Pull::Floor{hold:2,delay:1000};assert!(!p.permits(15,120,3,60));assert!(p.permits(16,120,3,60));assert!(!p.permits(16,120,2,60));assert_eq!(p.max_attempts(),1);}
+ #[test]fn recovery_guard(){let p=Pull::Recovery{extra:1,delay:0};assert!(!p.permits(120,240,4,60));assert!(p.permits(120,240,5,60));assert!(p.permits(120,240,4,30));}
+ #[test]fn end_only(){let p=Pull::End{delay:5000};assert!(!p.permits(119,120,4,60));assert!(p.permits(120,120,3,60));assert!(!p.permits(120,120,0,60));assert_eq!(p.max_attempts(),4);}
+}
