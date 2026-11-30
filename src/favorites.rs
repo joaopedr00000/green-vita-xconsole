@@ -1,9 +1,9 @@
 //! Shared favorites, independent of both engine settings files.
 use std::{collections::BTreeSet,fs,io::Write};
-const ROOT:&str="ux0:data/xcloud-rust";
-const PATH:&str="ux0:data/xcloud-rust/favorites.json";
-const BACKUP:&str="ux0:data/xcloud-rust/favorites.backup";
-const STAGE:&str="ux0:data/xcloud-rust/favorites.stage";
+const ROOT:&str="ux0:data/green-vita";
+const PATH:&str="ux0:data/green-vita/favorites.json";
+const BACKUP:&str="ux0:data/green-vita/favorites.backup";
+const STAGE:&str="ux0:data/green-vita/favorites.stage";
 pub(crate) fn load()->BTreeSet<String>{
     for p in [PATH,BACKUP]{if let Ok(b)=fs::read(p){if let Ok(v)=serde_json::from_slice(&b){return v;}}}
     BTreeSet::new()

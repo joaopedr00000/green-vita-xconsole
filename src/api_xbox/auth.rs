@@ -7,15 +7,15 @@ use std::time::{Duration, Instant};
 
 const CLIENT_ID: &str = "1f907974-e22b-4810-a9de-d9647380c97e";
 const OAUTH_SCOPE: &str = "xboxlive.signin openid profile offline_access";
-const TOKEN_STORE_DIR: &str = "ux0:data/xcloud-rust";
-const TOKEN_STORE_PATH: &str = "ux0:data/xcloud-rust/xcloud-tokens.json";
+const TOKEN_STORE_DIR: &str = "ux0:data/green-vita";
+const TOKEN_STORE_PATH: &str = "ux0:data/green-vita/xcloud-tokens.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A public example Xbox One Edge UA, not hardware authentication.
 const XBOX_ONE_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Xbox; Xbox One) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36 Edge/44.18363.8131";
 const TOKEN_STORE_VERSION: u8 = 2;
-const TOKEN_STORE_BACKUP: &str = "ux0:data/xcloud-rust/xcloud-tokens.backup";
-const TOKEN_STORE_STAGE: &str = "ux0:data/xcloud-rust/xcloud-tokens.stage";
+const TOKEN_STORE_BACKUP: &str = "ux0:data/green-vita/xcloud-tokens.backup";
+const TOKEN_STORE_STAGE: &str = "ux0:data/green-vita/xcloud-tokens.stage";
 const TOKEN_KEY_MAGIC: &[u8; 8] = b"GVTKEY01";
 const TOKEN_KEY_SIZE: usize = 32;
 const TOKEN_KEY_RECORD_SIZE: usize = TOKEN_KEY_MAGIC.len() + TOKEN_KEY_SIZE;

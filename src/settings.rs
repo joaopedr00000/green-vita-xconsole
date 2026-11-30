@@ -1,4 +1,4 @@
-//! User-editable settings, persisted to `ux0:data/xcloud-rust/settings.json` on each change.
+//! User-editable settings, persisted to `ux0:data/green-vita/settings.json` on each change.
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -50,8 +50,8 @@ pub(crate) fn active_stream_profile() -> StreamProfile {
 }
 
 
-const SETTINGS_DIR: &str = "ux0:data/xcloud-rust";
-const SETTINGS_PATH: &str = "ux0:data/xcloud-rust/settings.json";
+const SETTINGS_DIR: &str = "ux0:data/green-vita";
+const SETTINGS_PATH: &str = "ux0:data/green-vita/settings.json";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Locale {
@@ -238,7 +238,7 @@ impl Settings {
 
     /// Loads from disk, falling back to defaults on any error.
     pub fn load() -> Self {
-        for path in [SETTINGS_PATH, "ux0:data/xcloud-rust/settings.backup"] {
+        for path in [SETTINGS_PATH, "ux0:data/green-vita/settings.backup"] {
             if let Ok(data) = std::fs::read_to_string(path) {
                 if let Ok(mut settings) = serde_json::from_str::<Self>(&data) {
                     if settings.control_map.iter().any(|v| *v > 16) { settings.control_map = crate::streaming::input::default_control_map(); }
@@ -259,8 +259,8 @@ impl Settings {
             })
             .and_then(|data| {
                 use std::io::Write;
-                const STAGE: &str = "ux0:data/xcloud-rust/settings.stage";
-                const BACKUP: &str = "ux0:data/xcloud-rust/settings.backup";
+                const STAGE: &str = "ux0:data/green-vita/settings.stage";
+                const BACKUP: &str = "ux0:data/green-vita/settings.backup";
                 let _ = std::fs::remove_file(STAGE);
                 { let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(STAGE)?; out.write_all(data.as_bytes())?; out.sync_all()?; }
                 let _: Self = serde_json::from_str(&std::fs::read_to_string(STAGE)?)?;

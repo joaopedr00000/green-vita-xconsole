@@ -1,8 +1,8 @@
 //! One VPK, two independently built SELF executables, same LiveArea title.
 use std::{fs,io::Write,path::Path,sync::atomic::{AtomicBool,Ordering}};
-const DIR:&str="ux0:data/xcloud-rust";
-const MODE:&str="ux0:data/xcloud-rust/legacy-mode";
-const BOOT:&str="ux0:data/xcloud-rust/legacy-boot-pending";
+const DIR:&str="ux0:data/green-vita";
+const MODE:&str="ux0:data/green-vita/legacy-mode";
+const BOOT:&str="ux0:data/green-vita/legacy-boot-pending";
 static REQUEST:AtomicBool=AtomicBool::new(false);
 pub(crate) fn is_legacy()->bool{option_env!("GV_STREAM_ENGINE")==Some("legacy")}
 pub(crate) fn requested()->bool{REQUEST.load(Ordering::Acquire)}

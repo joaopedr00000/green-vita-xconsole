@@ -8,7 +8,7 @@ fn valid_stem(s:&str,kind:&str)->bool{
  if p.len()!=5||p[0]!=kind{return false;}
  p[1].len()==20&&number(p[1])&&p[2].strip_prefix('s').is_some_and(|v|v.len()==6&&number(v))&&p[3].strip_prefix('b').is_some_and(number)&&p[4].strip_prefix('r').is_some_and(|v|v.len()==3&&number(v))
 }
-pub(super) fn prune(dir:&Path,kind:&str,active:&str)->io::Result<()>{
+pub(crate) fn prune(dir:&Path,kind:&str,active:&str)->io::Result<()>{
  let mut stems=Vec::new();
  for entry in fs::read_dir(dir)?{
   let entry=entry?;if !entry.file_type()?.is_file(){continue;}
@@ -46,7 +46,7 @@ impl Totals{
   format!("session_summary: cadence={cadence} windows30={} windows60={} windows_other={} matched={} pull_calls={} pull_pictures={} pull_empty={} pull_errors={} pull_skipped={} probes={} probe_pictures={} probe_empty={} probe_skipped={} benchmarks={} scope=reported_windows_only",self.windows30,self.windows60,self.windows_other,self.matched,self.calls,self.pictures,self.empty,self.errors,self.skipped,self.probes,self.probe_pictures,self.probe_empty,self.probe_skipped,self.benchmarks)
  }
 }
-pub(super) struct Archive{pub session:u64,stem:String,path:PathBuf,file:File,header:String,bytes:u64,limited:bool,totals:Totals}
+pub(crate) struct Archive{pub session:u64,stem:String,path:PathBuf,file:File,header:String,bytes:u64,limited:bool,totals:Totals}
 impl Archive{
  pub fn open(dir:&Path,epoch:u128,session:u64,build:&str,header:&str)->io::Result<Self>{
   let build=build.strip_suffix("-local").unwrap_or(build);

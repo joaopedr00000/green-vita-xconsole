@@ -39,6 +39,8 @@ jobs:
           rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/stream-timing-tests && /tmp/stream-timing-tests
           rustc --edition=2024 --test src/streaming/policy.rs -o /tmp/policy-tests && /tmp/policy-tests
           rustc --edition=2024 --test src/diagnostics/archive.rs -o /tmp/archive-tests && /tmp/archive-tests
+          rustc --edition=2024 --test src/storage_migration.rs -o /tmp/migration-tests && /tmp/migration-tests
+          if grep -R -nE 'ux0:/?data/(xcloud-rust|gv-original)' src compat --include='*.rs' --exclude=storage_migration.rs; then exit 1; fi
       - name: Prepare exact original source with menu and observation adapters
         run: |
           set -eu

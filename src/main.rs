@@ -4,6 +4,7 @@ mod api;
 mod api_xbox;
 mod app;
 mod diagnostics;
+mod storage_migration;
 mod i18n;
 mod input;
 mod native_input;
@@ -51,6 +52,7 @@ mod fs_utils {
 }
 
 fn main() -> anyhow::Result<()> {
+    storage_migration::startup()?;
     update_install::startup()?;
     legacy::boot();
     run_app()?;

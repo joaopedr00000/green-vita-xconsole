@@ -11,15 +11,15 @@ def patch(p,a,b):
     path.write_text(s.replace(a,b))
 for p in (root/"src").rglob("*.rs"):
     s=p.read_text()
-    n=s.replace("ux0:data/xcloud-rust","ux0:data/gv-original").replace("ux0:/data/xcloud-rust","ux0:/data/gv-original")
+    n=s.replace("ux0:data/xcloud-rust","ux0:data/green-vita/legacy").replace("ux0:/data/xcloud-rust","ux0:/data/green-vita/legacy").replace("ux0:data/gv-original","ux0:data/green-vita/legacy").replace("ux0:/data/gv-original","ux0:/data/green-vita/legacy")
     if s!=n:p.write_text(n)
 patch("src/api_xbox/auth.rs","const TOKEN_KEY_OFFSET: i64 = 0;","const TOKEN_KEY_OFFSET: i64 = 128;")
-for name in ["legacy.rs","favorites.rs"]:
+for name in ["legacy.rs","favorites.rs","storage_migration.rs"]:
     shutil.copyfile(modern/"src"/name,root/"src"/name)
 shutil.copyfile(modern/"compat/legacy_telemetry.rs",root/"src/legacy_telemetry.rs")
 shutil.copyfile(modern/"src/app/ui/screens/title_list.rs",root/"src/app/ui/screens/title_list.rs")
-patch("src/main.rs","mod streaming;","mod streaming;\nmod legacy;\nmod favorites;\nmod legacy_telemetry;")
-patch("src/main.rs","fn main() -> anyhow::Result<()> {\n    let _app_util","fn main()->anyhow::Result<()>{\n    legacy_telemetry::init();\n    let result=run_app();\n    if legacy::requested(){legacy::finish().map_err(anyhow::Error::msg)?;}\n    result\n}\nfn run_app()->anyhow::Result<()>{\n    let _app_util")
+patch("src/main.rs","mod streaming;","mod streaming;\nmod legacy;\nmod favorites;\nmod legacy_telemetry;\nmod storage_migration;")
+patch("src/main.rs","fn main() -> anyhow::Result<()> {\n    let _app_util","fn main()->anyhow::Result<()>{\n    storage_migration::startup()?;\n    legacy_telemetry::init();\n    let result=run_app();\n    if legacy::requested(){legacy::finish().map_err(anyhow::Error::msg)?;}\n    result\n}\nfn run_app()->anyhow::Result<()>{\n    let _app_util")
 patch("src/app/mod.rs","    pub(crate) title_search_query: String,","    pub(crate) title_search_query: String,\n    pub(crate) favorites_only:bool,\n    pub(crate) favorites:std::collections::BTreeSet<String>,\n    pub(crate) settings_category:u8,\n    pub(crate) legacy_confirm:bool,\n    pub(crate) legacy_yes:bool,\n    pub(crate) legacy_status:String,")
 patch("src/app/mod.rs","            title_search_query: String::new(),","            title_search_query: String::new(),\n            favorites_only:false,favorites:crate::favorites::load(),settings_category:0,legacy_confirm:false,legacy_yes:false,legacy_status:String::new(),")
 patch("src/app/command.rs","        let return_to = std::mem::replace(&mut self.state, AppState::ModeSelect { selected: 0 });","        self.settings_category=0;self.legacy_confirm=false;self.legacy_status.clear();\n        let return_to = std::mem::replace(&mut self.state, AppState::ModeSelect { selected: 0 });")
@@ -85,4 +85,8 @@ patch("src/app/stream_session/session.rs","    pub(super) async fn stop(self) ->
 patch("src/streaming/video/worker.rs","    metrics::METRICS.decode_us.store(\n        decode_started_at.elapsed().as_micros() as u64,\n        Ordering::Relaxed,\n    );","    let measured_us=decode_started_at.elapsed().as_micros() as u64;\n    metrics::METRICS.decode_us.store(measured_us,Ordering::Relaxed);\n    crate::legacy_telemetry::call(measured_us,matches!(&decode_result,Ok(Ok(true))),matches!(&decode_result,Ok(Err(_))|Err(_)));")
 patch("src/shell/surface.rs","        self.last_frame_id = frame_id;\n        Ok(())","        self.last_frame_id = frame_id;\n        crate::legacy_telemetry::claimed();\n        Ok(())")
 patch("src/api/streaming/rtc/rtp.rs","        if let Some(duration) = stats.source_frame_duration_us {","        if let Some(duration) = stats.source_frame_duration_us {\n            crate::legacy_telemetry::period(duration);")
+for p in (root/"src").rglob("*.rs"):
+    if p.name=="storage_migration.rs": continue
+    s=p.read_text()
+    if any(old in s for old in ("ux0:data/xcloud-rust","ux0:/data/xcloud-rust","ux0:data/gv-original","ux0:/data/gv-original")): raise RuntimeError(f"old storage reference: {p}")
 subprocess.run(["git","-C",str(root),"diff","--check"],check=True)

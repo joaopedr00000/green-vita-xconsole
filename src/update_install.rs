@@ -3,7 +3,7 @@ use anyhow::{Context,Result,ensure,bail};
 use serde::{Serialize,Deserialize};
 use std::{fs::{self,File,OpenOptions},io::Write,path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 use crate::update_package::{self as pkg,Entry,FILES};
-const ROOT:&str="ux0:data/xcloud-rust/DirectUpdate";
+const ROOT:&str="ux0:data/green-vita/DirectUpdate";
 const LIVE:&str="ux0:app/GREENVITA";
 const CURRENT:&str=concat!("v",env!("CARGO_PKG_VERSION"));
 static REQUEST:AtomicBool=AtomicBool::new(false);
@@ -53,7 +53,7 @@ fn clean()->Result<()>{
  for n in names{if n=="owner"{continue;}let p=root().join(n);if !missing(&p){fs::remove_file(p)?;}}
  fs::remove_file(root().join("owner"))?;fs::remove_dir(root())?;sync_disk()
 }
-pub(crate) fn begin()->Result<PathBuf>{ensure!(!blocked(),"previous update requires attention");fs::create_dir_all("ux0:data/xcloud-rust")?;fs::create_dir(root()).context("existing staging directory")?;write_new(&root().join("owner"),b"GREENVITA-DIRECT-V1\n")?;Ok(root().join("package.bin"))}
+pub(crate) fn begin()->Result<PathBuf>{ensure!(!blocked(),"previous update requires attention");fs::create_dir_all("ux0:data/green-vita")?;fs::create_dir(root()).context("existing staging directory")?;write_new(&root().join("owner"),b"GREENVITA-DIRECT-V1\n")?;Ok(root().join("package.bin"))}
 pub(crate) fn abort_stage(){if owned()&&missing(&journal()){let _=clean();}}
 pub(crate) fn prepare(tag:&str,flag:&AtomicBool)->Result<()>{
  ensure!(owned()&&missing(&journal())&&pkg::rank(tag)>pkg::rank(CURRENT),"unsafe update");
