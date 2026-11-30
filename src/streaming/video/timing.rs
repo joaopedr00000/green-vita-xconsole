@@ -129,10 +129,10 @@ pub(crate) fn feed_period_us(stable:Option<u64>,raw:Option<u64>)->u64{
     let base=stable.and_then(nominal).unwrap_or(16_667);
     raw.and_then(nominal).map_or(base,|v|v.min(base))
 }
-/// A minimum inter-submit spacing, NOT a playout jitter buffer. No fixed
-/// startup delay; no catch-up burst after a stall; 10% headroom prevents
-/// inevitable scheduler overshoot from accumulating at the nominal FPS.
-pub(crate) fn feed_floor_us(period:u64)->u64{period.clamp(16_667,33_333)*9/10}
+/// Beta 4: experimental B408 steady-state policy. No added spacing for
+/// fast/unknown cadence; 60% nominal floor for confirmed slow cadence.
+/// Startup spacing is separately retained. Never change AU order or PTS.
+pub(crate) fn feed_floor_us(period:u64)->u64{if (27_000..=40_000).contains(&period){33_333*6/10}else{0}}
 pub(crate) fn feed_delay_us(period:u64,elapsed:u64)->u64{feed_floor_us(period).saturating_sub(elapsed)}
 #[derive(Default)]
 pub(crate) struct PaceStats{pub intervals:u64,pub min_gap:u64,pub gap_sum:u64,pub short:u64,pub waited:u64,pub wait_sum:u64,pub wait_max:u64}
@@ -149,9 +149,9 @@ impl PaceStats{
 #[cfg(test)]mod pacing_tests{
     use super::*;
     #[test]fn burst_spacing_and_idle(){
-        assert_eq!(feed_delay_us(16_667,4_000),11_000);
+        assert_eq!(feed_delay_us(16_667,4_000),0);
         assert_eq!(feed_delay_us(16_667,16_667),0);
-        assert_eq!(feed_delay_us(33_333,8_000),21_999);
+        assert_eq!(feed_delay_us(33_333,8_000),11_999);
         assert_eq!(feed_delay_us(33_333,50_000),0);
     }
     #[test]fn transitions_and_outliers(){
@@ -160,10 +160,10 @@ impl PaceStats{
         assert_eq!(feed_period_us(Some(33_333),Some(100_000)),33_333);
         assert_eq!(feed_period_us(Some(82_000),None),16_667);
     }
-    #[test]fn telemetry(){let mut p=PaceStats::default();p.record(0,16_667,0);p.record(15_000,16_667,9_000);p.record(4_000,16_667,0);assert_eq!(p.intervals,2);assert_eq!(p.short,1);assert_eq!(p.min_gap,4_000);assert_eq!(p.waited,1);}
+    #[test]fn telemetry(){let mut p=PaceStats::default();p.record(0,16_667,0);p.record(15_000,16_667,9_000);p.record(4_000,33_333,0);assert_eq!(p.intervals,2);assert_eq!(p.short,1);assert_eq!(p.min_gap,4_000);assert_eq!(p.waited,1);}
 }
 
-// Keep the proven B4 steady-state floor. During the first 16 submissions
+// Keep the proven B4 startup spacing. During the first 16 submissions
 // use nominal spacing. The first IDR may cost ~18 ms; give its successor
 // at least 20 ms at 60 fps. Bounded warmup, no permanent extra playout delay.
 pub(crate) fn startup_floor_us(period:u64,submitted:u64)->u64{
@@ -171,15 +171,15 @@ pub(crate) fn startup_floor_us(period:u64,submitted:u64)->u64{
     match submitted{1=>nominal.max(20_000),2..=15=>nominal,_=>feed_floor_us(period)}
 }
 /// Distinguish isolated 30-fps-looking RTP gaps from a sustained slowdown.
-/// Require three consecutive fast or eight slow intervals to change the
-/// pacing floor. The independent 8-interval HUD cadence is unchanged.
+/// Fast valid RTP cadence takes effect immediately; eight slow intervals
+/// are required to switch down. The independent HUD cadence is unchanged.
 #[derive(Default)]
 pub(crate) struct FeedCadence{period:u64,slow_run:u8,fast_run:u8}
 impl FeedCadence{
     pub fn observe(&mut self,raw:Option<u64>)->(u64,bool){
         let old=self.period;
         match raw{
-            Some(13_000..=20_000)=>{self.slow_run=0;self.fast_run=self.fast_run.saturating_add(1);if self.fast_run>=3{self.period=16_667;}}
+            Some(13_000..=20_000)=>{self.slow_run=0;self.fast_run=self.fast_run.saturating_add(1);self.period=16_667;}
             Some(27_000..=40_000)=>{self.fast_run=0;self.slow_run=self.slow_run.saturating_add(1);if self.slow_run>=8{self.period=33_333;}}
             _=>{self.slow_run=0;self.fast_run=0;}
         }
@@ -193,9 +193,9 @@ impl FeedCadence{
         assert_eq!(startup_floor_us(16_667,1),20_000);
         assert_eq!(startup_floor_us(16_667,2),16_667);
         assert_eq!(startup_floor_us(16_667,15),16_667);
-        assert_eq!(startup_floor_us(16_667,16),15_000);
+        assert_eq!(startup_floor_us(16_667,16),0);
         assert_eq!(startup_floor_us(33_333,1),33_333);
-        assert_eq!(startup_floor_us(33_333,16),29_999);
+        assert_eq!(startup_floor_us(33_333,16),19_999);
     }
     #[test]fn feed_switch_filters_single_gap(){
         let mut c=FeedCadence::default();
@@ -205,9 +205,25 @@ impl FeedCadence{
         assert_eq!(c.observe(Some(33_333)),(16_667,false));
         for _ in 0..6{assert_eq!(c.observe(Some(33_333)),(16_667,false));}
         assert_eq!(c.observe(Some(33_333)),(33_333,true));
-        assert_eq!(c.observe(Some(16_667)),(33_333,false));
-        assert_eq!(c.observe(Some(16_667)),(33_333,false));
         assert_eq!(c.observe(Some(16_667)),(16_667,true));
+        assert_eq!(c.observe(Some(16_667)),(16_667,false));
+        assert_eq!(c.observe(Some(16_667)),(16_667,false));
     }
 }
 
+
+#[cfg(test)]mod beta4_tests{
+ use super::*;
+ #[test]fn fast_and_unknown_never_add_steady_wait(){
+  for p in [0,16667,20000,100000]{assert_eq!(feed_delay_us(p,0),0);}
+  assert_eq!(feed_floor_us(33333),19999);
+  assert_eq!(feed_delay_us(33333,20000),0);
+ }
+ #[test]fn fast_up_and_bounded_slow_down(){
+  let mut c=FeedCadence::default();
+  for _ in 0..8{c.observe(Some(33333));}
+  assert_eq!(c.observe(Some(16667)),(16667,true));
+  for _ in 0..7{assert_eq!(c.observe(Some(33333)),(16667,false));}
+  assert_eq!(c.observe(Some(33333)),(33333,true));
+ }
+}
