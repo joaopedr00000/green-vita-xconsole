@@ -69,7 +69,7 @@ pub fn experimental_texture_wait_ms(mode:u8,age_us:u64,remaining:usize,source_du
 pub fn early_wake_gap_us(mode:u8,source_fps:Option<f64>)->Option<u64>{
     if mode==0{return None;}
     let fast=source_fps.is_some_and(|f|f.is_finite()&&(50.0..=125.0).contains(&f));
-    Some(if mode>=2{if fast{10_000}else{14_000}}else if fast{14_000}else{16_000})
+    Some(if mode>=2{if fast{10_000}else if source_fps.is_some_and(|f|f.is_finite()&&(24.0..=35.0).contains(&f)){12_000}else{14_000}}else if fast{14_000}else{16_000})
 }
 pub fn late_wait_us(mode:u8,fast:bool)->u64{
     if !fast || mode==0{0}else if mode>=2{0}else{2_000}
@@ -97,7 +97,7 @@ mod latency_lab_tests{
     #[test]fn pacing_limits(){
         assert_eq!(early_wake_gap_us(1,Some(59.94)),Some(14_000));
         assert_eq!(early_wake_gap_us(2,Some(60.0)),Some(10_000));
-        assert_eq!(early_wake_gap_us(1,Some(30.0)),Some(16_000));
+        assert_eq!(early_wake_gap_us(1,Some(30.0)),Some(16_000));assert_eq!(early_wake_gap_us(2,Some(30.0)),Some(12_000));assert_eq!(early_wake_gap_us(2,None),Some(14_000));
         assert_eq!(late_wait_us(2,false),0);
         assert_eq!(late_wait_us(1,true),2000);
     }
@@ -212,3 +212,9 @@ pub fn adaptive_reorder_grace_ms(base:u64,mode:u8,low_latency:bool,jitter_us:u64
 }
 #[cfg(test)] mod adaptive_reorder_tests{use super::*;#[test]fn safe_bounds(){assert_eq!(adaptive_reorder_grace_ms(16,2,true,0,false),8);assert_eq!(adaptive_reorder_grace_ms(18,2,true,4000,false),16);assert_eq!(adaptive_reorder_grace_ms(24,2,true,5000,false),24);assert_eq!(adaptive_reorder_grace_ms(16,2,true,0,true),16);assert_eq!(adaptive_reorder_grace_ms(32,2,false,0,false),32);}}
 
+
+pub fn rtt_nack_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,recovering:bool)->u64{
+ if recovering||jitter>4000{return base;}
+ match rtt{Some(1..=60_000)=>base.min((4+jitter.div_ceil(1000)).clamp(4,8)),_=>base}
+}
+#[cfg(test)]mod b412_tests{use super::*;#[test]fn fresh_rtt_and_jitter_only(){assert_eq!(rtt_nack_grace_ms(12,1000,Some(24000),false),5);assert_eq!(rtt_nack_grace_ms(12,5000,Some(24000),false),12);assert_eq!(rtt_nack_grace_ms(12,0,None,false),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(24000),true),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(100000),false),12);}}

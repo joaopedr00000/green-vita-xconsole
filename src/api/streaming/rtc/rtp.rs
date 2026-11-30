@@ -249,6 +249,14 @@ impl VideoRtp {
         combined
     }
 
+    pub(super) fn expire_held(&mut self,worker:&VideoDecodeWorker,keyframe_requested:&mut bool)->VideoSampleStats{
+        let mut stats=VideoSampleStats::default();
+        if !self.held_future.is_empty()&&self.pending.as_ref().is_none_or(|p|p.first_packet_at.elapsed()>=self.reorder_grace){
+            let buffered=std::mem::take(&mut self.held_future);
+            for packet in buffered{stats.merge(self.receive_one(worker,packet,keyframe_requested));}
+        }
+        stats
+    }
     fn receive_one(
         &mut self,
         worker: &VideoDecodeWorker,

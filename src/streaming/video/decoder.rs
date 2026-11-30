@@ -289,7 +289,7 @@ pub struct HwVideoDecoder {
     call_total_us:u64,call_max_us:u64,frame_lag_sum:u64,frame_lag_max:u64,matched:u64,wait_sum_us:u64,
     started:Instant,last_report:Instant,last_generation:Option<u64>,last_lag:Option<u64>,
     ever_output:bool,
-    last_input_pts:u64,last_output_pts:Option<u64>,pull_stats:super::timing::PullStats,
+    last_input_pts:u64,last_output_pts:Option<u64>,pull_stats:super::timing::PullStats,probe:super::timing::PullProbe,last_lag_log:Option<Instant>,last_empty_log:Option<Instant>,
     normalize_au:bool, au_stats:AuStats,
 }
 #[derive(Default)]
@@ -303,28 +303,29 @@ impl HwVideoDecoder {
         Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),normalize_au,au_stats:Default::default()})
+            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default()})
     }
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
-    pub(super) fn feed_wait_us(&self,period:u64)->u64{
-        self.last_submit.map_or(0,|at|super::timing::startup_floor_us(period,self.seq).saturating_sub(at.elapsed().as_micros() as u64))
+    pub(super) fn feed_wait_us(&self,period:u64,queued:usize,age:u64)->u64{
+        self.last_submit.map_or(0,|at|super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
-    pub(super) fn pull_candidate(&self)->bool{self.ever_output&&self.normalize_au&&super::timing::pull_candidate(self.seq,self.pending.len())}
-    pub(super) fn pull_skipped(&mut self){self.pull_stats.skipped+=1;}
-    pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64)->Result<Option<FrameTiming>>{
-        if !self.pull_candidate()||self.generation_changed(generation){return Ok(None);}
+    pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}self.probe.delay(self.seq,self.pending.len(),period,raw)}
+    pub(super) fn pull_skipped(&mut self,probe:bool){self.pull_stats.skipped+=1;if probe{self.pull_stats.probe_skipped+=1;}}
+    pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64,probe:bool)->Result<Option<FrameTiming>>{
+        if !self.ever_output||!self.normalize_au||self.generation_changed(generation)||self.pending.len()<=(if probe{1}else{2}){return Ok(None);}
         let started=Instant::now();let r=self.backend.pull_picture(target,self.last_input_pts);let elapsed=started.elapsed().as_micros() as u64;
         self.pull_stats.calls+=1;self.pull_stats.total_us+=elapsed;self.pull_stats.max_us=self.pull_stats.max_us.max(elapsed);
-        let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
+        if probe{self.pull_stats.probes+=1;self.probe.observe(self.seq,matches!(&r,Ok(Some(_))),elapsed);}
+        let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;if probe{self.pull_stats.probe_empty+=1;}return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
         if self.last_output_pts.is_some_and(|old|id<=old){self.pull_stats.errors+=1;bail!("pull PTS duplicate or reversed");}
         let Some((mut original,submitted,ordinal))=self.pending.take(id)else{self.pull_stats.errors+=1;bail!("pull PTS not pending");};
         if original.generation!=generation{self.pull_stats.errors+=1;bail!("pull PTS wrong generation");}
-        self.last_output_pts=Some(id);self.pull_stats.pictures+=1;self.no_output=0;
+        self.last_output_pts=Some(id);self.pull_stats.pictures+=1;if probe{self.pull_stats.probe_pictures+=1;}self.no_output=0;
         let lag=self.seq.saturating_sub(ordinal);self.frame_lag_sum=self.frame_lag_sum.saturating_add(lag);self.frame_lag_max=self.frame_lag_max.max(lag);self.matched+=1;
-        if self.last_lag!=Some(lag){crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());self.last_lag=Some(lag);}
+        if self.last_lag!=Some(lag){if self.last_lag_log.is_none_or(|t|t.elapsed().as_secs()>=2){crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());self.last_lag_log=Some(Instant::now());}self.last_lag=Some(lag);}
         original.stages.verified=true;original.stages.decoder_age_us=submitted.elapsed().as_micros() as u64;original.stages.decoder_pending=self.pending.len() as u32;
         if original.stages.decoder_age_us>100_000{self.over_budget+=1;}
         self.wait_sum_us=self.wait_sum_us.saturating_add(original.stages.decoder_age_us.saturating_sub(original.stages.decode_us));
@@ -367,7 +368,7 @@ impl HwVideoDecoder {
                 self.last_output_pts=Some(self.last_output_pts.map_or(id,|old|old.max(id)));
                 let lag=self.seq.saturating_sub(ordinal);
                 if self.last_lag!=Some(lag){
-                    crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());
+                    if self.last_lag_log.is_none_or(|t|t.elapsed().as_secs()>=2){crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());self.last_lag_log=Some(Instant::now());}
                     self.last_lag=Some(lag);
                 }
                 self.frame_lag_sum=self.frame_lag_sum.saturating_add(lag);
@@ -387,7 +388,8 @@ impl HwVideoDecoder {
             self.no_output=self.no_output.saturating_add(1);
             self.peak_no_output=self.peak_no_output.max(self.no_output);
             // Log the first no-output event after warmup; no speculative frame skips.
-            if self.seq<=8 || (self.ever_output && self.no_output==1){
+            if self.seq<=8 || (self.ever_output && self.no_output==1 && self.last_empty_log.is_none_or(|t|t.elapsed().as_secs()>=2)){
+                self.last_empty_log=Some(Instant::now());
                 crate::diagnostics::decoder_empty_info(self.seq,self.pending.len(),call_us);
                 crate::diagnostics::decoder_cadence_input(self.seq,pts,self.period_us,gap_us,nal_mask,bytes);
             }

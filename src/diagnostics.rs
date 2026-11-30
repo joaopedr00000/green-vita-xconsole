@@ -259,4 +259,4 @@ pub(crate) fn decoder_pacing_window(s:&crate::streaming::video::timing::PaceStat
 
 pub(crate) fn decoder_au_window(applied:u64,bypassed:u64,disabled:u64,input:u64,es:u64,prep:u64,max:u64){write_record("decoder_au_normalization",&format!("applied={applied} bypassed={bypassed} disabled={disabled} input_bytes={input} es_bytes={es} added_bytes={} prep_avg_us={} prep_max_us={max}",es.saturating_sub(input),prep/(applied+bypassed).max(1)));}
 
-pub(crate) fn decoder_pull_window(s:&crate::streaming::video::timing::PullStats,pending:usize){write_record("decoder_pull",&format!("calls={} pictures={} empty={} errors={} skipped={} avg_us={} max_us={} pending={pending}",s.calls,s.pictures,s.empty,s.errors,s.skipped,s.total_us/s.calls.max(1),s.max_us));}
+pub(crate) fn decoder_pull_window(s:&crate::streaming::video::timing::PullStats,pending:usize){write_record("decoder_pull",&format!("calls={} pictures={} empty={} errors={} skipped={} avg_us={} max_us={} pending={pending} probes={} probe_pictures={} probe_empty={} probe_skipped={}",s.calls,s.pictures,s.empty,s.errors,s.skipped,s.total_us/s.calls.max(1),s.max_us,s.probes,s.probe_pictures,s.probe_empty,s.probe_skipped));}

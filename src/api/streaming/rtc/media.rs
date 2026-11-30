@@ -51,6 +51,7 @@ pub(crate) struct VideoReceiver {
     last_nack_report: Option<Instant>,
     last_rtp_arrival: Option<(Instant, u32)>,
     jitter_us: u64,
+    rtt_us:Option<u64>,
     profile: StreamProfile,
     last_status_damage: (u64, u64),
     cadence:crate::streaming::hud::SourceCadence,
@@ -83,6 +84,7 @@ impl VideoReceiver {
             last_nack_report: None,
             last_rtp_arrival: None,
             jitter_us: 0,
+            rtt_us:None,
             profile: active_stream_profile(),
             last_status_damage: (0, 0),
             cadence:Default::default(),
@@ -103,7 +105,7 @@ impl VideoReceiver {
         self.late_age_us=0;self.unrequested_samples=0;self.expired_missing=0;self.untracked_missing=0;self.unrequested_late=0;
         self.last_nack_report = None;
         self.last_rtp_arrival = None;
-        self.jitter_us = 0;
+        self.jitter_us = 0;self.rtt_us=None;
         self.cadence=Default::default();
     }
 
@@ -144,6 +146,12 @@ impl VideoReceiver {
         }
     }
 
+    pub(crate) fn expire_video_hold(&mut self,keyframe_requested:&mut bool){
+        let s=self.rtp.expire_held(&self.decoder,keyframe_requested);
+        self.stats.dropped=self.stats.dropped.saturating_add(s.dropped as u64);self.bitrate.frame_damaged(s.dropped as u64);
+        if let Some(d)=s.source_frame_duration_us{self.stats.last_sample_duration_us=Some(d);self.cadence.observe(d);}
+        if s.encoded_resolution.is_some(){self.stats.encoded_resolution=s.encoded_resolution;}
+    }
     pub(crate) fn drain_decoder(&mut self, keyframe_requested: &mut bool) {
         let mut decode_errors = 0u64;
         while let Some(result) = self
@@ -246,7 +254,8 @@ impl VideoReceiver {
         // Avoid scanning the entire tracker on every RTP packet or pump.
         if self.missing_video_packets.first().is_none_or(|(_,at,_)|now.saturating_duration_since(*at)<=NACK_EXPIRY){return;}
         let before=self.missing_video_packets.len();self.missing_video_packets.retain(|(_,at,_)|now.saturating_duration_since(*at)<=NACK_EXPIRY);self.expired_missing=self.expired_missing.saturating_add((before-self.missing_video_packets.len()) as u64);}
-    fn nack_grace_ms(&self)->u64{if self.profile==StreamProfile::LowLatency || self.rtp.waiting_for_keyframe(){12}else{crate::streaming::policy::nack_grace_ms(crate::settings::latency_mode(),self.late_age_us,self.unrequested_samples)}}
+    pub(crate) fn set_rtt_us(&mut self,rtt:Option<u64>){self.rtt_us=rtt;}
+    fn nack_grace_ms(&self)->u64{let base=if self.profile==StreamProfile::LowLatency || self.rtp.waiting_for_keyframe(){12}else{crate::streaming::policy::nack_grace_ms(crate::settings::latency_mode(),self.late_age_us,self.unrequested_samples)};crate::streaming::policy::rtt_nack_grace_ms(base,self.jitter_us,self.rtt_us,self.rtp.waiting_for_keyframe())}
     pub(crate) fn request_nack(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
         self.expire_missing(now);
         if self.missing_video_packets.is_empty(){return;}

@@ -126,6 +126,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         self.transport.receive(&mut self.peer);
         let gathered_candidates = self.handle_peer_events();
         let mut keyframe_requested = self.handle_peer_messages();
+        self.video.expire_video_hold(&mut keyframe_requested);
         self.video.drain_decoder(&mut keyframe_requested);
 
         let now = Instant::now();
@@ -152,6 +153,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         }
         self.request_keyframe(keyframe_requested, now);
         if self.connection_state == RTCPeerConnectionState::Connected {
+            self.video.set_rtt_us(self.rtt.as_ref().filter(|r|r.age()<Duration::from_secs(10)).map(|r|r.current_us));
             self.video.request_nack(&mut self.peer, now);
             self.video.adapt_bitrate(&mut self.peer, now);
         }
@@ -173,6 +175,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             eprintln!("{}", self.status);
         }
 
+        self.transport.flush(&mut self.peer).await;
         Ok(gathered_candidates)
     }
 

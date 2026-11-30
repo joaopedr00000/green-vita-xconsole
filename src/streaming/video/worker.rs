@@ -169,7 +169,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B410_GLOBAL");
+    crate::diagnostics::step("decoder_pull_mode","B411_ADAPTIVE_30");
 
 
     loop {
@@ -223,7 +223,7 @@ fn decode_queued_access_unit(
     // Wait before reserving a renderer texture, never while holding its lock.
     // Recheck generation after sleeping so reset/stop does not submit stale AUs.
     let pace_started=Instant::now();
-    let wait=decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us));
+    let wait=decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64));
     if wait>0{std::thread::sleep(std::time::Duration::from_micros(wait));}
     let paced_wait_us=if wait>0{pace_started.elapsed().as_micros() as u64}else{0};
     if access_unit.generation!=generation.load(Ordering::Acquire){return;}
@@ -310,16 +310,17 @@ fn decode_queued_access_unit(
     // a pending image during a speculative empty call. Real AUs have priority.
     if !*pull_allowed{return;}
     let Some(d)=decoder.as_mut()else{return;};
-    if !d.pull_candidate()||d.generation_changed(access_unit.generation){return;}
-    use super::timing::{pull_budget,PULL_DELAY_US};
+    if d.generation_changed(access_unit.generation){return;}
+    use super::timing::pull_budget;
     let period=access_unit.feed_period_us;
+    let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us)else{return;};
     let age=||access_unit.queued_at.elapsed().as_micros() as u64;
-    if !pull_budget(period,age(),access_units.len(),PULL_DELAY_US){d.pull_skipped();return;}
-    std::thread::sleep(std::time::Duration::from_micros(PULL_DELAY_US));
-    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped();return;}
-    let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped();return;};
-    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped();return;}
-    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation)));
+    if !pull_budget(period,age(),access_units.len(),delay){d.pull_skipped(probe);return;}
+    std::thread::sleep(std::time::Duration::from_micros(delay));
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped(probe);return;}
+    let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
+    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe)));
     match pulled{
         Ok(Ok(Some(t))) if t.generation==generation.load(Ordering::Acquire)=>{
             let done=Instant::now();metrics::METRICS.decoded.fetch_add(1,Ordering::Relaxed);
