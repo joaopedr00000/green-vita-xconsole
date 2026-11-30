@@ -1,7 +1,7 @@
 //! Privacy-conscious diagnostics for experimental xgpuconsole and 720p playback.
 //! Logs only fixed stage names and allowlisted server error codes. Never log tokens,
 //! session IDs, authorization headers, user names, raw server bodies, or identifiers.
-mod retention;
+mod archive;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -10,12 +10,26 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const DIR: &str = "ux0:data/xcloud-rust";
 static LOG_STATUS: AtomicU64 = AtomicU64::new(0);
 static SESSION:AtomicU64=AtomicU64::new(0);
-pub(crate) fn begin_comparison_session(){SESSION.fetch_add(1,Ordering::Relaxed);step("comparison_session","BEGIN");}
-pub(crate) fn end_comparison_session(){step("comparison_session","END");}
+static NEXT_SESSION:AtomicU64=AtomicU64::new(0);
+enum Event{Record{session:u64,stage:String,result:String},Begin(u64),End{session:u64,ack:std::sync::mpsc::Sender<bool>},Benchmark{session:u64,lines:Vec<(String,String)>}}
+pub(crate) fn begin_comparison_session(){
+    let session=NEXT_SESSION.fetch_add(1,Ordering::Relaxed)+1;
+    if send_control(Event::Begin(session)){SESSION.store(session,Ordering::Release);}else{SESSION.store(0,Ordering::Release);}
+}
+pub(crate) fn end_comparison_session(){
+    let session=SESSION.swap(0,Ordering::AcqRel);if session==0{return;}
+    let (tx,rx)=std::sync::mpsc::channel();
+    if !send_control(Event::End{session,ack:tx})||rx.recv_timeout(Duration::from_secs(3)).ok()!=Some(true){LOG_STATUS.store(2,Ordering::Relaxed);eprintln!("diagnostic archive final sync failed or timed out");}
+}
+// Only lifecycle callers may wait; playback telemetry remains nonblocking.
+fn send_control(mut e:Event)->bool{
+    initialize();let Some(Some(tx))=SENDER.get()else{return false;};
+    let start=Instant::now();
+    loop{match tx.try_send(e){Ok(())=>return true,Err(std::sync::mpsc::TrySendError::Full(v)) if start.elapsed()<Duration::from_millis(500)=>{e=v;std::thread::sleep(Duration::from_millis(5));},Err(_)=>{LOG_STATUS.store(2,Ordering::Relaxed);DROPPED.fetch_add(1,Ordering::Relaxed);return false;}}}
+}
 pub(crate) fn log_status()->u64{LOG_STATUS.load(Ordering::Relaxed)}
-const MAX_EVENTS: usize = 512;
-const QUEUE_CAPACITY: usize = 128;
-static SENDER: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+const QUEUE_CAPACITY: usize = 256;
+static SENDER: OnceLock<Option<SyncSender<Event>>> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static LAST_METRIC: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
@@ -105,89 +119,57 @@ pub(crate) fn metrics(rx_kbps: u64, jitter_us: u64, gaps: u64, late: u64, drops:
 }
 
 pub(crate) fn initialize() {
-    let _ = SENDER.get_or_init(|| {
-        let (tx, rx) = sync_channel::<String>(QUEUE_CAPACITY);
-        std::thread::Builder::new().name("green-vita-diagnostics".into()).spawn(move || {
-            let _ = std::fs::create_dir_all(DIR);
-            let started = Instant::now();
-            let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-            use std::io::Write;
-            let path=format!("{DIR}/connection-status-b{}.txt",crate::experimental::build_id());
-            let previous=format!("{path}.previous");
-            // Keep the most recent previous boot's two segments so switching
-            // Legacy/Modern does not destroy the stream test we just recorded.
-            let boot=format!("{path}.boot");
-            let boot_previous=format!("{path}.boot.previous");
-            for (src,dst) in [(&previous,&boot_previous),(&path,&boot)]{
-                if std::path::Path::new(src).is_file(){
-                    let _=std::fs::remove_file(dst);
-                    if std::fs::rename(src,dst).is_err(){eprintln!("could not archive previous diagnostic segment");}
+    let _=SENDER.get_or_init(||{
+        let (tx,rx)=sync_channel::<Event>(QUEUE_CAPACITY);
+        std::thread::Builder::new().name("green-vita-diagnostics".into()).spawn(move||{
+            let dir=std::path::Path::new(DIR).join("diagnostics-sessions");
+            if std::fs::create_dir_all(&dir).is_err(){LOG_STATUS.store(2,Ordering::Relaxed);}
+            let started=Instant::now();
+            let epoch=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+            let header=format!("GreenVita {} | build {} | engine=MODERN | profile=B406_AUD_MIN2048_CDRAM_544 | binary_commit={} | UTC epoch_ms {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch);
+            let open=|session|archive::Archive::open(&dir,epoch,session,crate::experimental::build_id(),&header);
+            let mut boot=open(0).ok();
+            let mut active:Option<archive::Archive>=None;
+            let mut sequence=0u64;
+            while let Ok(first)=rx.recv(){
+                for event in std::iter::once(first).chain(rx.try_iter().take(QUEUE_CAPACITY)){
+                    sequence=sequence.saturating_add(1);
+                    let mut ok=true;
+                    match event{
+                        Event::Begin(session)=>{
+                            if let Some(mut a)=active.take(){let _=a.finish("SUPERSEDED",DROPPED.load(Ordering::Relaxed));}
+                            active=open(session).ok();
+                            ok=active.as_mut().is_some_and(|a|a.record("comparison_session","BEGIN",&format!("comparison_session: BEGIN session={session}")).is_ok()&&a.flush().is_ok());
+                        }
+                        Event::End{session,ack}=>{
+                            ok=if active.as_ref().is_some_and(|a|a.session==session){
+                                let mut a=active.take().unwrap();
+                                a.finish("NORMAL_STOP",DROPPED.load(Ordering::Relaxed)).is_ok()
+                            }else{false};
+                            let _=ack.send(ok);
+                        }
+                        Event::Record{session,stage,result}=>{
+                            let line=format!("  {sequence} +{}ms dropped={} engine=MODERN session={session} {stage}: {result}",started.elapsed().as_millis(),DROPPED.load(Ordering::Relaxed));
+                            let target=if session==0{boot.as_mut()}else{active.as_mut().filter(|a|a.session==session)};
+                            ok=target.is_some_and(|a|a.record(&stage,&result,&line).is_ok());
+                        }
+                        Event::Benchmark{session,lines}=>{
+                            let target=if session==0{boot.as_mut()}else{active.as_mut().filter(|a|a.session==session)};
+                            ok=target.is_some_and(|a|a.benchmark(&lines).is_ok());
+                        }
+                    }
+                    if !ok{DROPPED.fetch_add(1,Ordering::Relaxed);LOG_STATUS.store(2,Ordering::Relaxed);}else{LOG_STATUS.store(1,Ordering::Relaxed);}
                 }
+                for a in [&mut boot,&mut active].into_iter().flatten(){if a.flush().is_err(){LOG_STATUS.store(2,Ordering::Relaxed);}}
             }
-            let mut sequence = 0u64;
-            let mut segment_count = 0usize;
-            let mut initialized=false;
-            let mut cleanup_done=false;
-            let mut file: Option<std::fs::File> = None;
-            while let Ok(first) = rx.recv() {
-                for record in std::iter::once(first).chain(rx.try_iter().take(QUEUE_CAPACITY)) {
-                    if segment_count >= MAX_EVENTS {
-                        file.take();
-                        let _=std::fs::remove_file(&previous);
-                        if std::fs::rename(&path,&previous).is_ok(){
-                            initialized=false;segment_count=0;
-                        }else{
-                            // Preserve current data and retry rotation later.
-                            LOG_STATUS.store(2,Ordering::Relaxed);
-                            DROPPED.fetch_add(1,Ordering::Relaxed);continue;
-                        }
-                    }
-                    if file.is_none(){
-                        let opened=if initialized{
-                            std::fs::OpenOptions::new().create(true).append(true).open(&path)
-                        }else{std::fs::File::create(&path)};
-                        if let Ok(mut out)=opened{
-                            if initialized || writeln!(out,"GreenVita {} | build {} | engine=MODERN | profile=B406_AUD_MIN2048_CDRAM_544 | stream_base=35984d23ae6a30b723db4807041ebf48c09c7092 | binary_commit={} | UTC epoch {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch).is_ok(){
-                                initialized=true;file=Some(out);
-                            }
-                        }
-                    }
-                    sequence = sequence.saturating_add(1);
-                    if let Some(out)=file.as_mut(){
-                        if writeln!(out,"  {} +{}ms dropped={} {}",sequence,started.elapsed().as_millis(),DROPPED.load(Ordering::Relaxed),record).is_ok(){
-                            segment_count+=1;
-                        }else{file=None;LOG_STATUS.store(2,Ordering::Relaxed);DROPPED.fetch_add(1,Ordering::Relaxed);}
-                    }else{LOG_STATUS.store(2,Ordering::Relaxed);DROPPED.fetch_add(1,Ordering::Relaxed);}
-                }
-                if let Some(out)=file.as_mut(){
-                    if out.flush().is_ok(){
-                        LOG_STATUS.store(1,Ordering::Relaxed);
-                        if !cleanup_done{
-                            cleanup_done=true;
-                            let (removed,failed)=retention::prune(std::path::Path::new(DIR),crate::experimental::build_id());
-                            sequence=sequence.saturating_add(1);
-                            if writeln!(out,"  {} +{}ms dropped={} log_cleanup: removed={} failed={}",sequence,started.elapsed().as_millis(),DROPPED.load(Ordering::Relaxed),removed,failed).is_ok(){
-                                segment_count+=1;
-                                if out.flush().is_err(){file=None;LOG_STATUS.store(2,Ordering::Relaxed);}
-                            }else{file=None;LOG_STATUS.store(2,Ordering::Relaxed);}
-                        }
-                    }
-                    else{file=None;LOG_STATUS.store(2,Ordering::Relaxed);}
-                }
-                if file.is_none(){std::thread::sleep(Duration::from_secs(2));}
-            }
-        }).ok().map(|_| tx)
+        }).ok().map(|_|tx)
     });
 }
-
-fn write_record(stage: &str, result: &str) {
-    initialize();
-    if let Some(Some(tx)) = SENDER.get() {
-        // All callers pass fixed internal labels or locally computed numeric aggregates.
-        if tx.try_send(format!("engine=MODERN session={} {stage}: {result}",SESSION.load(Ordering::Relaxed))).is_err() {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-        }
-    }
+fn enqueue(e:Event){
+    initialize();if let Some(Some(tx))=SENDER.get(){if tx.try_send(e).is_err(){DROPPED.fetch_add(1,Ordering::Relaxed);}}else{LOG_STATUS.store(2,Ordering::Relaxed);}
+}
+fn write_record(stage:&str,result:&str){
+    enqueue(Event::Record{session:SESSION.load(Ordering::Acquire),stage:stage.to_owned(),result:result.to_owned()});
 }
 
 #[cfg(test)]
@@ -216,10 +198,11 @@ pub(crate) fn hud_metrics(h:&crate::streaming::hud::StreamHud){
 }
 
 pub(crate) fn benchmark_result(r:&crate::streaming::benchmark::Report){
-    write_record("benchmark60_lab",&format!("decoder={} textures={} format={}",crate::experimental::decoder_name(),crate::experimental::texture_count(),crate::experimental::texture_format()));
+    let mut lines=vec![("benchmark60_lab".to_owned(),format!("decoder={} textures={} format={}",crate::experimental::decoder_name(),crate::experimental::texture_count(),crate::experimental::texture_format()))];
     for (stage,d) in [("benchmark60_pipeline",r.pipeline),("benchmark60_interval",r.gap),("benchmark60_claim",r.claim),("benchmark60_decoder_age",r.decoder_age)]{
-        write_record(stage,&format!("mode={} profile={} window_s={} samples={} omitted={} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={} direct_wakes={} presented={} unmatched={}",r.mode,r.profile,r.seconds,d.count,d.omitted,d.min,d.avg,d.median,d.p95,d.p99,d.max,r.direct_wakes,r.presented,r.unmatched));
+        lines.push((stage.to_owned(),format!("mode={} profile={} window_s={} samples={} omitted={} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={} direct_wakes={} presented={} unmatched={}",r.mode,r.profile,r.seconds,d.count,d.omitted,d.min,d.avg,d.median,d.p95,d.p99,d.max,r.direct_wakes,r.presented,r.unmatched)));
     }
+    enqueue(Event::Benchmark{session:SESSION.load(Ordering::Acquire),lines});
 }
 
 /// Report numeric stream metadata only, on first output or a metadata change.

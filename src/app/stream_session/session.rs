@@ -44,7 +44,7 @@ impl StreamingSession {
     ) -> Result<Self> {
         let is_console_attempt = stream.is_console;
         crate::diagnostics::begin_comparison_session();
-        let backend = PlaybackBackend::start_xbox(stream)?;
+        let backend = match PlaybackBackend::start_xbox(stream){Ok(v)=>v,Err(e)=>{crate::diagnostics::end_comparison_session();return Err(e);}};
         let return_target = match kind {
             StreamKind::Cloud => StreamReturnTarget::Titles(return_selected),
             StreamKind::Home => StreamReturnTarget::Consoles(return_selected),
@@ -229,9 +229,10 @@ impl StreamingSession {
     }
 
     pub(super) async fn stop(self) -> Result<()> {
-        crate::diagnostics::end_comparison_session();
         crate::native_input::disable();
         self.backend.send_gamepad_frame(GamepadFrame::default());
-        self.backend.stop().await
+        let result=self.backend.stop().await;
+        crate::diagnostics::end_comparison_session();
+        result
     }
 }
