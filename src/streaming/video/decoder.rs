@@ -85,12 +85,14 @@ pub struct PublicDecoder {
     width: u32,
     height: u32,
     last_color_info: Option<[u8; 4]>,
+    lab_nv12:bool,
 }
 
 impl PublicDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let mut last=None;
-        for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,false),(AVCDEC_NUM_REF_FRAMES,true)]{
+        let choices:&[bool]=match crate::ultimate_lab::config::memory(){1=>&[false],2=>&[true],_=>&[false,true]};
+        for &phy in choices{let refs=AVCDEC_NUM_REF_FRAMES;
             match Self::try_new(config,refs,phy){
                 Ok(d)=>return Ok(d),
                 Err(e)=>{
@@ -149,6 +151,7 @@ impl PublicDecoder {
                 width: config.output_width,
                 height: config.output_height,
                 last_color_info: None,
+                lab_nv12:crate::ultimate_lab::config::nv12(),
             })
         }
     }
@@ -164,7 +167,7 @@ impl PublicDecoder {
         self.decode_impl(access_unit.as_mut_ptr().cast(),input_size,direct_target,input_pts,false)
     }
     // B410: explicit public empty-AU call, not a synthetic coded picture.
-    fn pull_picture(&mut self,target:VideoTextureTarget,pts:u64)->Result<Option<u64>>{
+    pub(super) fn pull_picture(&mut self,target:VideoTextureTarget,pts:u64)->Result<Option<u64>>{
         self.decode_impl(std::ptr::null_mut(),0,target,pts,true)
     }
     fn decode_impl(&mut self,input:*mut c_void,input_size:u32,direct_target:VideoTextureTarget,input_pts:u64,pull:bool)->Result<Option<u64>>{
@@ -185,11 +188,11 @@ impl PublicDecoder {
             };
 
             let output_ptr = direct_target.ptr as *mut u8;
-            let output_pitch = direct_target.pitch / OUTPUT_BYTES_PER_PIXEL;
-            let output_capacity = direct_target.capacity;
-            if direct_target.pitch % OUTPUT_BYTES_PER_PIXEL != 0 || output_pitch.checked_mul(self.height).and_then(|n|n.checked_mul(OUTPUT_BYTES_PER_PIXEL)).is_none_or(|n|n>output_capacity) {
-                bail!("invalid BGR565 target pitch or capacity");
-            }
+            let yuv=self.lab_nv12;
+            let output_pitch=if yuv{direct_target.pitch}else{direct_target.pitch/OUTPUT_BYTES_PER_PIXEL};
+            let output_capacity=direct_target.capacity;
+            let required=|pitch:u32|pitch.checked_mul(self.height).and_then(|n|n.checked_mul(if yuv{3}else{2})).map(|n|if yuv{n/2}else{n});
+            if (yuv&&(output_pitch!=self.width||self.width%2!=0||self.height%2!=0))||(!yuv&&direct_target.pitch%2!=0)||required(output_pitch).is_none_or(|n|n>output_capacity){bail!("invalid lab target pitch/capacity");}
             if output_pitch < self.width {
                 bail!(
                     "direct video texture pitch {output_pitch} is smaller than {}",
@@ -200,7 +203,7 @@ impl PublicDecoder {
             let mut picture = SceAvcdecPicture {
                 size: size_of::<SceAvcdecPicture>() as u32,
                 frame: SceAvcdecFrame {
-                    pixelType: OUTPUT_PIXEL_FORMAT,
+                    pixelType: if yuv{SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER as u32}else{OUTPUT_PIXEL_FORMAT},
                     framePitch: output_pitch,
                     frameWidth: self.width,
                     frameHeight: self.height,
@@ -217,7 +220,7 @@ impl PublicDecoder {
                             reserved: [0; 14],
                         },
                     },
-                    pPicture: [output_ptr.cast(), std::ptr::null_mut()],
+                    pPicture: [output_ptr.cast(), if yuv{output_ptr.add((output_pitch*self.height) as usize).cast()}else{std::ptr::null_mut()}],
                 },
                 info: std::mem::zeroed(),
             };
@@ -241,16 +244,8 @@ impl PublicDecoder {
             if pull && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
-            let row_bytes = picture
-                .frame
-                .framePitch
-                .checked_mul(OUTPUT_BYTES_PER_PIXEL)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("video frame pitch overflow: {}", picture.frame.framePitch)
-                })?;
-            let output_len = row_bytes.checked_mul(self.height).ok_or_else(|| {
-                anyhow::anyhow!("video output size overflow: {row_bytes} * {}", self.height)
-            })?;
+            if yuv&&picture.frame.framePitch!=output_pitch{bail!("unexpected NV12 pitch");}
+            let output_len=required(picture.frame.framePitch).ok_or_else(||anyhow::anyhow!("invalid decoded pitch"))?;
             if output_len > output_capacity {
                 bail!(
                     "sceAvcdecDecode produced pitch requiring {output_len} bytes, but output buffer has {} bytes",
@@ -310,7 +305,7 @@ impl HwVideoDecoder {
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
     pub(super) fn feed_wait_us(&self,period:u64,queued:usize,age:u64)->u64{
-        self.last_submit.map_or(0,|at|super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
+        self.last_submit.map_or(0,|at|crate::ultimate_lab::config::feed_floor(super::timing::recovery_floor_us(period,self.seq,queued,age),period,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
     pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}self.probe.delay(self.seq,self.pending.len(),period,raw,age)}

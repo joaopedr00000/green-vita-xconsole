@@ -1,6 +1,9 @@
-//! Independent B411: display timing and production B386 decoder replay.
-mod fixture;
-mod stats;
+//! Independent B416: display timing and production B386 decoder replay.
+pub(crate) mod fixture;
+pub(crate) mod stats;
+pub(crate) mod config;
+mod impairment;
+mod extended;
 use anyhow::{Context,Result,bail};
 use sdl2::{event::Event,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
 use std::{fs::{File,OpenOptions},io::{BufWriter,Write},path::Path,time::{Duration,Instant,SystemTime,UNIX_EPOCH},sync::Arc};
@@ -28,8 +31,8 @@ fn fb()->Option<usize>{
 }
 fn blank()->Result<()>{let rc=unsafe{sceDisplayWaitVblankStart()};if rc<0{bail!("VBlank wait error {rc:#x}")}Ok(())}
 fn wait_until(t:Instant){if let Some(d)=t.checked_duration_since(Instant::now()){std::thread::sleep(d);}}
-fn flush(r:&mut Report)->Result<()>{r.flush()?;r.get_ref().sync_all()?;Ok(())}
-fn abort(e:&mut sdl2::EventPump)->bool{
+pub(crate) fn flush(r:&mut Report)->Result<()>{r.flush()?;r.get_ref().sync_all()?;Ok(())}
+pub(crate) fn abort(e:&mut sdl2::EventPump)->bool{
  e.poll_iter().any(|e|matches!(e,Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Escape),..}|Event::ControllerButtonDown{button:sdl2::controller::Button::B,..}))
 }
 fn screen(c:&mut Canvas<Window>,ctx:&egui::Context,p:&mut SdlEguiPainter,title:&str,detail:&str,progress:f32)->Result<()>{
@@ -47,7 +50,7 @@ fn screen(c:&mut Canvas<Window>,ctx:&egui::Context,p:&mut SdlEguiPainter,title:&
 fn create_report()->Result<(Report,String)>{
  std::fs::create_dir_all(DIR)?;
  let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
- for n in 0..1000{let name=format!("ultimate-lab-b411-{stamp}-{n:03}.txt");
+ for n in 0..1000{let name=format!("ultimate-lab-b416-{stamp}-{n:03}.txt");
  match OpenOptions::new().write(true).create_new(true).open(Path::new(DIR).join(&name)){
  Ok(f)=>return Ok((BufWriter::new(f),name)),Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e.into())
  }}
@@ -125,14 +128,15 @@ fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut 
  let fixture=fixture::parse(bytes).map_err(anyhow::Error::msg)?;
  let mut targets=Vec::new();
  for t in ts.iter_mut(){let target=t.with_lock(None,|pixels,pitch|{
- if pitch<W as usize*2||pixels.len()<pitch*H as usize{return None;}
+ let yuv=config::nv12();
+ if if yuv{pitch!=W as usize||pixels.len()<pitch*H as usize*3/2}else{pitch<W as usize*2||pixels.len()<pitch*H as usize}{return None;}
  Some(VideoTextureTarget{ptr:pixels.as_mut_ptr() as usize,pitch:pitch as u32,capacity:pixels.len() as u32})
  }).map_err(anyhow::Error::msg)?.context("invalid BGR565 target")?;targets.push(target);}
  let output=Arc::new(DirectVideoOutput::new(W,H));
  let worker=VideoDecodeWorker::spawn(DecoderConfig{decode_width:fixture.w,decode_height:fixture.h,output_width:W,output_height:H},output.clone())?;
  output.set_targets(targets);
  let guard=ReplayGuard{output,worker:Some(worker)};let worker=guard.worker.as_ref().unwrap();
- let n=240usize;let start=Instant::now()+Duration::from_millis(100);
+ let n=if mode>=10{480usize}else{240usize};let start=Instant::now()+Duration::from_millis(100);
  let period=if fps==60{16667}else{33333};let step=if fps==60{1500u32}else{3000u32};
  let mut sent=0usize;let mut rejected=0usize;let mut waiting=false;let mut skipped=0usize;let mut presented=0usize;let mut verified=0usize;let mut err=0usize;
  let mut call=Stats::default();let mut total=Stats::default();let mut queue=Stats::default();let mut age=Stats::default();let mut gap=Stats::default();let mut previous=None;
@@ -166,13 +170,14 @@ fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut 
  }
  drop(guard);
  let metrics=crate::streaming::video::metrics::snapshot();
+ writeln!(r,"CONFIG nv12={} memory={} decoder_core={:#x} affinity_rc={} feed_percent={} texture_count={}",config::nv12(),config::memory(),config::core(),config::AFFINITY_RESULT.load(std::sync::atomic::Ordering::Relaxed) as i32,config::FEED_PERCENT.load(std::sync::atomic::Ordering::Relaxed),ts.len())?;
  writeln!(r,"REPLAY mode={mode} fps={fps} hiccup={hiccup} attempted={next} accepted={sent} rejected={rejected} skipped_until_idr={skipped} presented={presented} verified={verified} errors={err} output_replacements={} scope=offline_B386_AU_to_present_return",metrics.output_replacements)?;
  for (name,s) in [("pipeline",total),("decoder_age",age),("queue",queue),("present_call",call),("interval",gap)]{writeln!(r,"DIST {name} {}",s.summary())?;}flush(r)
 }
 pub fn run()->Result<()>{
  let (mut r,name)=create_report()?;
  let mut hz=0f32;let refresh_rc=unsafe{sceDisplayGetRefreshRate(&mut hz)};
- writeln!(r,"GREENVITA ULTIMATE LATENCY LAB B411 base=d6fdc2dec037aaf34a9b4d4e28734bd34c65f829 refresh_hz={hz} refresh_rc={refresh_rc} display_struct_bytes={} scope=offline",std::mem::size_of::<DisplayFb>())?;
+ writeln!(r,"GREENVITA ULTIMATE LATENCY LAB B416 base=d6fdc2dec037aaf34a9b4d4e28734bd34c65f829 refresh_hz={hz} refresh_rc={refresh_rc} display_struct_bytes={} scope=offline",std::mem::size_of::<DisplayFb>())?;
  #[cfg(target_os="vita")]unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}
  flush(&mut r)?;
  let sdl=sdl2::init().map_err(anyhow::Error::msg)?;let video=sdl.video().map_err(anyhow::Error::msg)?;
@@ -181,7 +186,7 @@ pub fn run()->Result<()>{
  let mut c=video.window("GreenVita Ultimate Lab",W,H).position_centered().build()?.into_canvas().accelerated().build()?;
  c.set_logical_size(W,H).map_err(anyhow::Error::msg)?;
  let ctx=egui::Context::default();let mut painter=SdlEguiPainter::default();
- screen(&mut c,&ctx,&mut painter,"Lab B411 / automatic tests","Display timing, 30/60 FPS, then offline AVCDEC replay. Circle: stop.",0.)?;
+ screen(&mut c,&ctx,&mut painter,"Lab B416 / automatic tests","Full offline suite: display, decoder, NV12, RTP, cores, clocks. Circle: stop.",0.)?;
  let mut ts=textures(&mut c)?;
  let result=(||->Result<()>{
  let mut done=0usize;let count=27usize;
@@ -207,6 +212,7 @@ pub fn run()->Result<()>{
  }
  done+=1;}
  }
+ extended::run(&mut c,&mut ts,&mut e,&mut r,&ctx,&mut painter)?;
  Ok(())})();
  let aborted=result.is_err();
  let status=match result{Ok(())=>"COMPLETE".to_string(),Err(err)=>format!("ABORTED {err:#}")};

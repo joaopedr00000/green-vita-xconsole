@@ -4,7 +4,7 @@ import hashlib, json, pathlib, re, struct, subprocess
 out=pathlib.Path("lab-fixtures")
 out.mkdir(exist_ok=True)
 for name,idrs,w,h,refs,fps in [
-    ("single",[0],1280,720,1,60),("vui30",[0],1280,720,1,30)]:
+    ("single",[0],1280,720,1,60),("vui30",[0],1280,720,1,30),("network60",[0,30,60,90],1280,720,1,60),("network30",[0,30,60,90],1280,720,1,30)]:
     raw=out/f"{name}.h264"
     # A mostly static scene gives small P slices without removing references.
     source=f"color=c=gray:size={w}x{h}:rate={fps}" if name.startswith("small") else f"testsrc2=size={w}x{h}:rate={fps}"

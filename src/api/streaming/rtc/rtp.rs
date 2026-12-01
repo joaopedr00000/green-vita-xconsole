@@ -24,7 +24,7 @@ const LOW_FPS_DAMAGE_LIMIT: u8 = 8;
 const HIGH_FPS_DAMAGE_LIMIT: u8 = 3;
 
 #[derive(Default)]
-pub(super) struct VideoSampleStats {
+pub(crate) struct VideoSampleStats {
     pub dropped: u32,
     pub source_frame_duration_us: Option<u64>,
     pub encoded_resolution: Option<(u32, u32)>,
@@ -42,13 +42,13 @@ impl VideoSampleStats {
     }
 }
 
-pub(super) struct AudioRtp {
+pub(crate) struct AudioRtp {
     samples: SampleBuilder<OpusPacket>,
     payload_type: u8,
 }
 
 impl AudioRtp {
-    pub(super) fn new(sample_rate: u32, payload_type: u8) -> Self {
+    pub(crate) fn new(sample_rate: u32, payload_type: u8) -> Self {
         Self {
             samples: SampleBuilder::new(AUDIO_MAX_LATE_PACKETS, OpusPacket, sample_rate)
                 .with_max_time_delay(std::time::Duration::from_millis(80)),
@@ -56,7 +56,7 @@ impl AudioRtp {
         }
     }
 
-    pub(super) fn receive(&mut self, packet: Packet, audio_packets: &mut Vec<crate::streaming::audio::AudioPacket>) {
+    pub(crate) fn receive(&mut self, packet: Packet, audio_packets: &mut Vec<crate::streaming::audio::AudioPacket>) {
         if packet.header.payload_type != self.payload_type {
             return;
         }
@@ -71,7 +71,7 @@ impl AudioRtp {
     }
 }
 
-pub(super) struct VideoRtp {
+pub(crate) struct VideoRtp {
     depacketizer: H264Packet,
     pending: Option<PendingVideoFrame>,
     next_sequence: Option<u16>,
@@ -176,7 +176,7 @@ impl PendingVideoFrame {
 }
 
 impl VideoRtp {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             depacketizer: H264Packet::default(),
             pending: None,
@@ -194,15 +194,15 @@ impl VideoRtp {
     }
 
     /// Clamp user profile + measured jitter to avoid unsafe zero-delay H264 reordering.
-    pub(super) fn set_reorder_grace_ms(&mut self, delay_ms: u64) {
+    pub(crate) fn set_reorder_grace_ms(&mut self, delay_ms: u64) {
         self.reorder_grace = std::time::Duration::from_millis(delay_ms.clamp(8, 48));
     }
 
-    pub(super) fn waiting_for_keyframe(&self) -> bool {
+    pub(crate) fn waiting_for_keyframe(&self) -> bool {
         self.waiting_for_keyframe||self.queue_recovery.waiting()||self.needs_clean_idr
     }
 
-    pub(super) fn wait_for_keyframe(&mut self) {
+    pub(crate) fn wait_for_keyframe(&mut self) {
         self.needs_clean_idr=true;
         self.queue_recovery.clear();
         self.waiting_for_keyframe = true;
@@ -211,7 +211,7 @@ impl VideoRtp {
     /// Keep a small frame lookahead when a newer timestamp arrives before
     /// the old frame's missing RTP packet. NACK then has one brief chance to
     /// repair it instead of us immediately discarding the whole frame.
-    pub(super) fn receive(
+    pub(crate) fn receive(
         &mut self,
         worker: &VideoDecodeWorker,
         packet: Packet,
@@ -249,7 +249,7 @@ impl VideoRtp {
         combined
     }
 
-    pub(super) fn expire_held(&mut self,worker:&VideoDecodeWorker,keyframe_requested:&mut bool)->VideoSampleStats{
+    pub(crate) fn expire_held(&mut self,worker:&VideoDecodeWorker,keyframe_requested:&mut bool)->VideoSampleStats{
         let mut stats=VideoSampleStats::default();
         if !self.held_future.is_empty()&&self.pending.as_ref().is_none_or(|p|p.first_packet_at.elapsed()>=self.reorder_grace){
             let buffered=std::mem::take(&mut self.held_future);

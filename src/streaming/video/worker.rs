@@ -141,9 +141,10 @@ fn pin_decoder_thread() {
     let result = unsafe {
         vitasdk_sys::sceKernelChangeThreadCpuAffinityMask(
             thread_id,
-            vitasdk_sys::SCE_KERNEL_CPU_MASK_USER_2 as i32,
+            crate::ultimate_lab::config::core(),
         )
     };
+    crate::ultimate_lab::config::AFFINITY_RESULT.store(result as u32,Ordering::Relaxed);
     if result < 0 {
         eprintln!("Failed to pin video decoder thread to user CPU 2: {result:#x}");
     }
