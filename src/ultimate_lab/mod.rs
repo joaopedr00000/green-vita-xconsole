@@ -60,19 +60,21 @@ fn draw(c:&mut Canvas<Window>,t:&Texture,seq:usize)->Result<()>{
  for k in 0..8{c.set_draw_color(if seq&(1<<k)!=0{Color::WHITE}else{Color::BLACK});c.fill_rect(sdl2::rect::Rect::new(k*24,0,24,24)).map_err(anyhow::Error::msg)?;}
  Ok(())
 }
-fn textures(c:&mut Canvas<Window>)->Result<Vec<Texture>>{
- let mut v=Vec::new();
- for i in 0..3u16{
- let mut t=c.create_texture_streaming(PixelFormatEnum::BGR565,W,H).map_err(anyhow::Error::msg)?;
+fn fill_textures(v:&mut [Texture])->Result<()>{
+ for (i,t) in v.iter_mut().enumerate(){
  t.with_lock(None,|pixels,pitch|{
  for (y,row) in pixels.chunks_mut(pitch).take(H as usize).enumerate(){
  for (x,p) in row.chunks_exact_mut(2).take(W as usize).enumerate(){
  let value=(((x/32+y/32+i as usize)%32)as u16)<<11|(((x/16+i as usize*10)%64)as u16)<<5|((y/16+i as usize*7)%32)as u16;
  p.copy_from_slice(&value.to_le_bytes());}
  }
- }).map_err(anyhow::Error::msg)?;v.push(t);
+ }).map_err(anyhow::Error::msg)?;
  }
- Ok(v)
+ Ok(())
+}
+fn textures(c:&mut Canvas<Window>)->Result<Vec<Texture>>{
+ let mut v=Vec::new();for _ in 0..3{v.push(c.create_texture_streaming(PixelFormatEnum::BGR565,W,H).map_err(anyhow::Error::msg)?);}
+ fill_textures(&mut v)?;Ok(v)
 }
 // Continuous cases deliberately do not poll framebuffer state: polling would
 // change presentation throughput. Separate isolated cases measure address changes.
@@ -118,6 +120,7 @@ fn nal_mask(au:&[u8])->u32{
 struct ReplayGuard{output:Arc<DirectVideoOutput>,worker:Option<VideoDecodeWorker>}
 impl Drop for ReplayGuard{fn drop(&mut self){self.output.clear_targets();drop(self.worker.take());}}
 fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut Report,mode:i32,fps:u64,hiccup:bool)->Result<()>{
+ blank()?;blank()?;blank()?;
  let bytes:&[u8]=if fps==60{include_bytes!("../../lab-fixtures/single.aupack")}else{include_bytes!("../../lab-fixtures/vui30.aupack")};
  let fixture=fixture::parse(bytes).map_err(anyhow::Error::msg)?;
  let mut targets=Vec::new();
@@ -134,14 +137,14 @@ fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut 
  let mut sent=0usize;let mut rejected=0usize;let mut waiting=false;let mut skipped=0usize;let mut presented=0usize;let mut verified=0usize;let mut err=0usize;
  let mut call=Stats::default();let mut total=Stats::default();let mut queue=Stats::default();let mut age=Stats::default();let mut gap=Stats::default();let mut previous=None;
  let mut next=0;let mut end_at=None;
+ let release_at=|i:usize|{let due=start+Duration::from_micros(target_us(i,fps));if hiccup&&(100..108).contains(&i){due.max(start+Duration::from_micros(target_us(100,fps)+120_000))}else{due}};
  let limit=start+Duration::from_micros(target_us(n,fps))+Duration::from_secs(2);
  while Instant::now()<limit{
  if abort(e){bail!("user aborted")}
  // Hold complete AUs for 120ms, then release in order. This is an offline
  // AU arrival burst, not a simulation of WebRTC, packet loss or server behavior.
  if next<n{
- let due=start+Duration::from_micros(target_us(next,fps));
- let release=if hiccup&&(100..108).contains(&next){due.max(start+Duration::from_micros(target_us(100,fps)+120_000))}else{due};
+ let release=release_at(next);
  if Instant::now()>=release{
  let index=next%fixture.aus.len();let au=fixture.aus[index];let mask=nal_mask(au);let idr=mask&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8));
  if waiting&&!idr{skipped+=1;}else if worker.submit_access_unit(au.to_vec(),Some(period),idr,(next as u32+1)*step,mask,idr.then_some((fixture.w,fixture.h)),period){sent+=1;waiting=false;}
@@ -153,13 +156,13 @@ fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut 
  }
  if let Ok(mut slot)=worker.latest_result.try_lock(){if matches!(slot.take(),Some(Err(_))){err+=1;break;}}
  if let Some(frame)=guard.output.try_claim_latest(){
- let p=Instant::now();draw(c,&ts[frame.texture_index],presented)?;let before=Instant::now();c.present();let end=Instant::now();
+ draw(c,&ts[frame.texture_index],presented)?;let before=Instant::now();c.present();let end=Instant::now();
  presented+=1;
  if frame.stages.verified{verified+=1;total.add(us(end.saturating_duration_since(frame.enqueued_at)));queue.add(frame.stages.queue_us);age.add(frame.stages.decoder_age_us);}
- call.add(us(end-before));if let Some(prev)=previous{gap.add(us(end-prev));}previous=Some(end);let _=p;
+ call.add(us(end-before));if let Some(prev)=previous{gap.add(us(end-prev));}previous=Some(end);
  }
  if end_at.is_some_and(|at|Instant::now()>=at){break;}
- if next>=n || Instant::now()<start+Duration::from_micros(target_us(next,fps)){std::thread::sleep(Duration::from_micros(500));}
+ if next>=n || Instant::now()<release_at(next){std::thread::sleep(Duration::from_micros(500));}
  }
  drop(guard);
  let metrics=crate::streaming::video::metrics::snapshot();
@@ -181,12 +184,16 @@ pub fn run()->Result<()>{
  screen(&mut c,&ctx,&mut painter,"Lab B411 / automatic tests","Display timing, 30/60 FPS, then offline AVCDEC replay. Circle: stop.",0.)?;
  let mut ts=textures(&mut c)?;
  let result=(||->Result<()>{
- let mut done=0usize;let count=18usize;
+ let mut done=0usize;let count=27usize;
  // Record true default before requesting either mode.
  writeln!(r,"RENDERER_DEFAULT name={} flags={:#x}",c.info().name,c.info().flags)?;flush(&mut r)?;
- for mode in [0,1]{
- let rc=set_vsync(&mut c,mode);writeln!(r,"VSYNC requested={mode} rc={rc} flags={:#x}",c.info().flags)?;flush(&mut r)?;
+ for mode in [-1,0,1]{
+ let rc=if mode<0{0}else{set_vsync(&mut c,mode)};writeln!(r,"VSYNC requested={mode} rc={rc} flags={:#x}",c.info().flags)?;flush(&mut r)?;
  if rc!=0{writeln!(r,"MODE_SKIPPED requested={mode} reason=vsync_unsupported")?;flush(&mut r)?;done+=9;continue;}
+ // The previous replay overwrote these three decoder output targets.
+ // Stop submitting the old textures and let the display queue retire first.
+ c.set_draw_color(Color::BLACK);c.clear();c.present();blank()?;blank()?;blank()?;
+ fill_textures(&mut ts)?;
  for fps in [60,30]{
  screen(&mut c,&ctx,&mut painter,"Continuous presentation",&format!("Requested VSync {mode} / {fps} FPS"),done as f32/count as f32)?;
  continuous(&mut c,&ts,&mut e,&mut r,mode,fps)?;done+=1;}
@@ -201,9 +208,10 @@ pub fn run()->Result<()>{
  done+=1;}
  }
  Ok(())})();
+ let aborted=result.is_err();
  let status=match result{Ok(())=>"COMPLETE".to_string(),Err(err)=>format!("ABORTED {err:#}")};
  writeln!(r,"END {status}")?;flush(&mut r)?;
  screen(&mut c,&ctx,&mut painter,&status,&format!("Saved: {name}\nCircle or PS button to exit."),1.)?;
- loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}
+ if !aborted{loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}}
  Ok(())
 }

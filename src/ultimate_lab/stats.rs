@@ -9,7 +9,6 @@ impl Stats{
   format!("n={n} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={}",v[0],v.iter().map(|x|*x as u128).sum::<u128>()/n as u128,q(50),q(95),q(99),v[n-1])
  }
 }
-pub fn due_us(index:usize,fps:u64)->u64{index as u64*1_001_000/(fps*1000)*1000+(index as u64*1_001_000%(fps*1000))*1000/(fps*1000)}
 // Rational 59.94 / 29.97 cadence, no accumulated rounded-period drift.
 pub fn target_us(index:usize,fps:u64)->u64{index as u64*1_001_000_000/(fps*1000)}
 #[cfg(test)]mod tests{
