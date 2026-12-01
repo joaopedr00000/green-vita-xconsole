@@ -31,6 +31,7 @@ struct VideoStats {
 }
 
 pub(crate) struct VideoReceiver {
+    home:bool,
     track_id: Option<MediaStreamTrackId>,
     receiver_id: Option<RTCRtpReceiverId>,
     ssrc: Option<u32>,
@@ -59,23 +60,28 @@ pub(crate) struct VideoReceiver {
 
 impl VideoReceiver {
     pub(crate) fn decoded_frame_id(&self)->u64{self.next_frame_id}
+    pub(crate) fn waiting_for_keyframe(&self)->bool{self.rtp.waiting_for_keyframe()}
+    pub(crate) fn recent_rtp(&self,now:Instant)->bool{self.last_rtp_arrival.is_some_and(|(at,_)|now.saturating_duration_since(at)<Duration::from_millis(250))}
     pub(crate) fn new(
         config: DecoderConfig,
         direct_output: Arc<DirectVideoOutput>,
+        home:bool,
     ) -> Result<Self> {
+        if home{crate::diagnostics::step("home_policy","B391_ACTIVE");}
         Ok(Self {
+            home,
             track_id: None,
             receiver_id: None,
             ssrc: None,
             rtp: rtp::VideoRtp::new(),
-            decoder: VideoDecodeWorker::spawn(config, direct_output)?,
+            decoder: VideoDecodeWorker::spawn(config, direct_output,home)?,
             latest_frame: None,
             next_frame_id: 0,
             received_packet: false,
             last_stats_report: Instant::now(),
             session_started_at:Instant::now(),
             stats: VideoStats::default(),
-            bitrate: AdaptiveBitrate::new(),
+            bitrate: AdaptiveBitrate::for_session(home),
             last_decoder_error_logged: None,
             pending_recovery_log: false,
             expected_video_sequence: None,
@@ -294,6 +300,7 @@ impl VideoReceiver {
     /// RTCP REMB is a bounded receiver request; the service may ignore it.
     /// Never send 1080p/1440p metadata or renegotiate a larger decoder surface.
     pub(crate) fn adapt_bitrate(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
+        if self.home{self.bitrate.observe_home_pressure(self.decoder.pending_count()>=4,self.jitter_us,self.rtt_us);}
         let Some(bitrate) = self.bitrate.sample(now) else { return; };
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
             && let Some(mut receiver) = peer.rtp_receiver(receiver_id) {

@@ -218,3 +218,28 @@ pub fn rtt_nack_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,recovering:bool)->u
  match rtt{Some(1..=60_000)=>base.min((4+jitter.div_ceil(1000)).clamp(4,8)),_=>base}
 }
 #[cfg(test)]mod b412_tests{use super::*;#[test]fn fresh_rtt_and_jitter_only(){assert_eq!(rtt_nack_grace_ms(12,1000,Some(24000),false),5);assert_eq!(rtt_nack_grace_ms(12,5000,Some(24000),false),12);assert_eq!(rtt_nack_grace_ms(12,0,None,false),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(24000),true),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(100000),false),12);}}
+
+// Remote Play only. REMB is a request, not a guaranteed bitrate cap.
+pub fn home_initial_bps(start:u32,cap:u32)->u32{start.min(3_500_000).min(cap)}
+pub fn home_next_bps(current:u32,cap:u32,bad:bool,clean:bool,clean_secs:u64)->u32{
+ if bad{(current.saturating_mul(3)/4).max(1_800_000).min(cap)}
+ else if clean&&clean_secs>=30{current.saturating_add(500_000).min(cap)}
+ else{current}
+}
+pub fn home_keyframe_due(waiting:bool,stalled:bool,recent_rtp:bool)->bool{recent_rtp&&(waiting||stalled)}
+#[cfg(test)]mod home_policy_tests{
+ use super::*;
+ #[test]fn rate_bounds_and_recovery(){
+ assert_eq!(home_initial_bps(6_000_000,6_000_000),3_500_000);
+ assert_eq!(home_next_bps(3_500_000,6_000_000,true,false,0),2_625_000);
+ assert_eq!(home_next_bps(2_000_000,6_000_000,true,false,0),1_800_000);
+ assert_eq!(home_next_bps(1_800_000,6_000_000,true,false,0),1_800_000);
+ assert_eq!(home_next_bps(2_500_000,6_000_000,false,true,29),2_500_000);
+ assert_eq!(home_next_bps(2_500_000,6_000_000,false,true,30),3_000_000);
+ assert_eq!(home_next_bps(5_800_000,6_000_000,false,true,30),6_000_000);
+ }
+ #[test]fn no_spurious_idle_requests(){
+ assert!(!home_keyframe_due(true,true,false));assert!(!home_keyframe_due(false,false,true));
+ assert!(home_keyframe_due(true,false,true));assert!(home_keyframe_due(false,true,true));
+ }
+}

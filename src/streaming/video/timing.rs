@@ -303,3 +303,20 @@ pub(crate) fn recovery_floor_us(period:u64,seq:u64,queued:usize,age:u64)->u64{
  }
  #[test]fn catchup(){assert_eq!(recovery_floor_us(33333,100,2,66666),28333);assert_eq!(recovery_floor_us(33333,100,1,100000),29999);assert_eq!(recovery_floor_us(16667,100,5,100000),15000);assert_eq!(recovery_floor_us(33333,1,5,100000),33333);}
 }
+
+// Home-only bounded burst recovery; retain all accepted compressed references.
+pub(crate) fn session_recovery_floor_us(home:bool,period:u64,seq:u64,queued:usize,age:u64)->u64{
+ let baseline=recovery_floor_us(period,seq,queued,age);
+ if home&&period==16_667&&seq>=16&&queued>=3&&age>=50_000{baseline.min(12_000)}else{baseline}
+}
+#[cfg(test)]mod b391_home_tests{
+ use super::*;
+ #[test]fn only_home_with_actual_backlog(){
+ for p in [16_667,33_333]{for q in 0..7{for a in [0,49_999,50_000,200_000]{assert_eq!(session_recovery_floor_us(false,p,100,q,a),recovery_floor_us(p,100,q,a));}}}
+ assert_eq!(session_recovery_floor_us(true,16_667,100,3,50_000),12_000);
+ assert_eq!(session_recovery_floor_us(true,16_667,100,2,50_000),15_000);
+ assert_eq!(session_recovery_floor_us(true,16_667,100,3,49_999),15_000);
+ assert_eq!(session_recovery_floor_us(true,16_667,10,6,100_000),16_667);
+ assert_eq!(session_recovery_floor_us(true,33_333,100,4,100_000),recovery_floor_us(33_333,100,4,100_000));
+ }
+}

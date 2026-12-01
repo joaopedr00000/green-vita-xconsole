@@ -308,8 +308,8 @@ impl HwVideoDecoder {
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
-    pub(super) fn feed_wait_us(&self,period:u64,queued:usize,age:u64)->u64{
-        self.last_submit.map_or(0,|at|super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
+    pub(super) fn feed_wait_us(&self,period:u64,queued:usize,age:u64,home:bool)->u64{
+        self.last_submit.map_or(0,|at|super::timing::session_recovery_floor_us(home,period,self.seq,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
     pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}self.probe.delay(self.seq,self.pending.len(),period,raw,age)}
