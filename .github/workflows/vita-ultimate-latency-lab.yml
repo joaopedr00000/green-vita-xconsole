@@ -1,0 +1,62 @@
+name: GreenVita Ultimate Latency Lab B411
+on:
+  push:
+    branches: [vita-ultimate-latency-lab]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: gv-ultimate-lab
+  cancel-in-progress: true
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python3 scripts/generate-ultimate-fixtures.py
+      - run: rustc --edition=2024 --test src/ultimate_lab/stats.rs -o /tmp/lab-stats && /tmp/lab-stats
+      - run: rustc --edition=2024 --test src/ultimate_lab/fixture.rs -o /tmp/lab-fixture && /tmp/lab-fixture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ultimate-Lab-Fixtures
+          path: lab-fixtures/*.aupack
+          if-no-files-found: error
+  build:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ultimate-Lab-Fixtures
+          path: lab-fixtures
+      - name: Compile standalone Vita lab
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "411"
+          GV_STREAM_ENGINE: modern
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: cargo vita build vpk --release
+      - name: Verify isolated VPK
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert b"GVULTLAB1" in z.read("sce_sys/param.sfo")
+              assert len(z.read("eboot.bin"))>100000
+              assert not any(x.lower().endswith("legacy.self") for x in z.namelist())
+          Path("GreenVita-Ultimate-Lab-B411.vpk").write_bytes(p.read_bytes())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-Ultimate-Lab-B411
+          path: GreenVita-Ultimate-Lab-B411.vpk
+          if-no-files-found: error

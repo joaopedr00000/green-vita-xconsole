@@ -31,6 +31,7 @@ enum DecoderCommand {
 pub(crate) type DecodeResult = Result<DecodedFrame, String>;
 
 pub struct VideoDecodeWorker {
+    lab_thread:Option<std::thread::JoinHandle<()>>,
     access_units: Sender<QueuedAccessUnit>,
     commands: Sender<DecoderCommand>,
     generation: Arc<AtomicU64>,
@@ -57,7 +58,7 @@ impl VideoDecodeWorker {
         let worker_result_ready = Arc::clone(&result_ready);
         let worker_direct_output = Arc::clone(&direct_output);
 
-        std::thread::Builder::new()
+        let lab_thread=std::thread::Builder::new()
             .name("green-vita-video-decode".to_owned())
             .spawn(move || {
                 #[cfg(target_os = "vita")]
@@ -77,6 +78,7 @@ impl VideoDecodeWorker {
             .context("failed to spawn video decode worker")?;
 
         Ok(Self {
+            lab_thread:Some(lab_thread),
             access_units,
             commands,
             generation,
@@ -129,6 +131,7 @@ impl Drop for VideoDecodeWorker {
     fn drop(&mut self) {
         self.generation.fetch_add(1,Ordering::AcqRel);
         let _ = self.commands.send(DecoderCommand::Stop);
+        if let Some(t)=self.lab_thread.take(){let _=t.join();}
     }
 }
 

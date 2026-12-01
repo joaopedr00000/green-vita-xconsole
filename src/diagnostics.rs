@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const DIR: &str = "ux0:data/green-vita";
+const DIR: &str = "ux0:data/green-vita-ultimate-lab";
 static LOG_STATUS: AtomicU64 = AtomicU64::new(0);
 static SESSION:AtomicU64=AtomicU64::new(0);
 static NEXT_SESSION:AtomicU64=AtomicU64::new(0);
