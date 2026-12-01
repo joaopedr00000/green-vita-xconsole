@@ -4,6 +4,7 @@ pub(crate) mod stats;
 pub(crate) mod config;
 mod impairment;
 mod extended;
+mod workload;
 use anyhow::{Context,Result,bail};
 use sdl2::{event::Event,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
 use std::{fs::{File,OpenOptions},io::{BufWriter,Write},path::Path,time::{Duration,Instant,SystemTime,UNIX_EPOCH},sync::Arc};
@@ -180,7 +181,7 @@ pub fn run()->Result<()>{
  writeln!(r,"GREENVITA ULTIMATE LATENCY LAB B416 base=d6fdc2dec037aaf34a9b4d4e28734bd34c65f829 refresh_hz={hz} refresh_rc={refresh_rc} display_struct_bytes={} scope=offline",std::mem::size_of::<DisplayFb>())?;
  #[cfg(target_os="vita")]unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}
  flush(&mut r)?;
- let sdl=sdl2::init().map_err(anyhow::Error::msg)?;let video=sdl.video().map_err(anyhow::Error::msg)?;
+ let sdl=sdl2::init().map_err(anyhow::Error::msg)?;let _awake=workload::Awake::new();let video=sdl.video().map_err(anyhow::Error::msg)?;
  let _=crate::input::register_vita_controller_mapping(&sdl);let gc=sdl.game_controller().map_err(anyhow::Error::msg)?;let _controller=crate::input::open_first_controller(&gc);
  let mut e=sdl.event_pump().map_err(anyhow::Error::msg)?;
  let mut c=video.window("GreenVita Ultimate Lab",W,H).position_centered().build()?.into_canvas().accelerated().build()?;
@@ -215,9 +216,9 @@ pub fn run()->Result<()>{
  extended::run(&mut c,&mut ts,&mut e,&mut r,&ctx,&mut painter)?;
  Ok(())})();
  let aborted=result.is_err();
- let status=match result{Ok(())=>"COMPLETE".to_string(),Err(err)=>format!("ABORTED {err:#}")};
+ let status=match result{Ok(())=>"SUITE FINISHED - inspect per-case results".to_string(),Err(err)=>format!("ABORTED {err:#}")};
  writeln!(r,"END {status}")?;flush(&mut r)?;
- screen(&mut c,&ctx,&mut painter,&status,&format!("Saved: {name}\nCircle or PS button to exit."),1.)?;
- if !aborted{loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}}
+ screen(&mut c,&ctx,&mut painter,&status,&format!("Saved: {name}\nX: camera test / Circle: exit."),1.)?;
+ if !aborted{workload::camera(&mut c,&mut e,&mut r)?;}
  Ok(())
 }

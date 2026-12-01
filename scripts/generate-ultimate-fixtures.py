@@ -66,3 +66,27 @@ for name,idrs,w,h,refs,fps in [
         assert decoded_hash(terminal)==expected,(name,kind,"terminal NAL changed decoded pixels")
         terminal.unlink()
     raw.unlink()
+
+# Real generated 48k stereo Opus audio (20ms frames); no personal media.
+ogg=out/"lab-audio.ogg"
+subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=4","-ac","2","-c:a","libopus","-b:a","96k","-frame_duration","20",str(ogg)],check=True)
+data=ogg.read_bytes()
+pos=0
+partial=bytearray()
+packets=[]
+while pos<len(data):
+    assert data[pos:pos+4]==b"OggS"
+    n=data[pos+26]
+    sizes=data[pos+27:pos+27+n]
+    pos+=27+n
+    for size in sizes:
+        partial.extend(data[pos:pos+size])
+        pos+=size
+        if size<255:
+            packets.append(bytes(partial))
+            partial.clear()
+assert not partial and packets[0].startswith(b"OpusHead") and packets[1].startswith(b"OpusTags")
+packets=packets[2:]
+assert 190<=len(packets)<=205 and all(0<len(p)<=1275 for p in packets)
+(out/"audio.aupack").write_bytes(b"GVOPUS1\0"+struct.pack("<I",len(packets))+b"".join(struct.pack("<I",len(p))+p for p in packets))
+ogg.unlink()

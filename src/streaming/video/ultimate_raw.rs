@@ -11,6 +11,8 @@ pub fn run(r:&mut std::io::BufWriter<std::fs::File>,e:&mut sdl2::EventPump,fps:u
  let bytes:&[u8]=if fps==60{include_bytes!("../../../lab-fixtures/single.aupack")}else{include_bytes!("../../../lab-fixtures/vui30.aupack")};
  let f=fixture::parse(bytes).map_err(anyhow::Error::msg)?;let w=960;let h=544;
  let mem=CdramBlock::allocate("ultimate_raw",w*h*2)?;
+ // Initialize the full visible buffer before any quality reads; no uninitialized padding.
+ if case.quality{unsafe{std::ptr::write_bytes(mem.ptr,0,(w*h*2)as usize);}}
  let target=VideoTextureTarget{ptr:mem.ptr as usize,pitch:w*2,capacity:mem.capacity()};
  let mut d=PublicDecoder::new(DecoderConfig{decode_width:f.w,decode_height:f.h,output_width:w,output_height:h})?;
  let count=if case.quality{120}else{360};

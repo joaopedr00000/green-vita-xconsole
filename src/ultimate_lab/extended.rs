@@ -87,7 +87,7 @@ fn rtp_replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&
  writeln!(r,"DIST pipeline {}",total.summary())?;writeln!(r,"DIST interval {}",gap.summary())?;flush(r)
 }
 pub fn run(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut Report,ctx:&egui::Context,p:&mut SdlEguiPainter)->Result<()>{
- let _clock=Clocks::new();let _=set_vsync(c,0);memory(r)?;
+ let _clock=Clocks::new();let sync_rc=set_vsync(c,0);writeln!(r,"EXTENDED_VSYNC requested=0 rc={sync_rc} flags={:#x}",c.info().flags)?;memory(r)?;
  // Phase 2. Public AVCDEC: fixed fractional delays, adaptive and two sequential pulls.
  for fps in [60,30]{
  let mut refs=BTreeMap::new();let mut cases=vec![Sweep{delay:0,floor:2,max:0,predictive:false,quality:false}];
@@ -141,12 +141,21 @@ pub fn run(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut
  }
  }}}
  let _=Clocks::set(_clock.old);config::MEMORY.store(0,Relaxed);config::DECODER_CORE.store(0x40000,Relaxed);
- // Phase 6. Compare catch-up floor variants with same B386 replay.
+ // Phase 6. Test CPU crypto/Opus independently and under actual AVCDEC replay.
+ for mask in [0x10000,0x20000,0x40000,0x80000]{
+ let label=format!("CPU_WORKLOAD mask={mask:#x}");status(c,ctx,p,"Crypto / audio CPU load",&label)?;
+ attempt(r,&label,|r|workload::isolated(r,mask))?;
+ }
+ for mask in [0x10000,0x20000,0x40000,0x80000]{for kind in [1u8,2,3]{
+ let label=format!("CONCURRENT_LOAD mask={mask:#x} kind={kind}");status(c,ctx,p,"Decoder with crypto/audio load",&label)?;
+ attempt(r,&label,|r|{let mut load=workload::Load::start(mask,kind)?;let result=replay(c,ts,e,r,50,60,false);load.finish(r)?;result})?;
+ }}
+ // Phase 7. Compare catch-up floor variants with same B386 replay.
  for floor in [0,90,85,80,75,70,60]{config::FEED_PERCENT.store(floor,Relaxed);
  for fps in [60,30]{for hiccup in [false,true]{
  let label=format!("catchup_percent={floor} fps={fps} burst={hiccup}");status(c,ctx,p,"Integration / catch-up",&label)?;
  attempt(r,&label,|r|replay(c,ts,e,r,40,fps,hiccup))?;
  }}}
  config::FEED_PERCENT.store(0,Relaxed);memory(r)?;
- writeln!(r,"LIMITATIONS no physical button_to_photon measurement; no live xCloud/xHome, ICE route selection, real NACK, SRTP or server bitrate; no kernel plugin installation; raw hash checks are separate from timings; no automatic production optimization selection")?;flush(r)
+ writeln!(r,"LIMITATIONS no physical button_to_photon measurement; no live xCloud/xHome, ICE route selection, real NACK, actual SRTP session or server bitrate; no kernel plugin installation; raw hash checks are separate from timings; no automatic production optimization selection")?;flush(r)
 }

@@ -48,14 +48,14 @@ unsafe extern "C" {
     fn opus_decoder_destroy(decoder: *mut OpusDecoderState);
 }
 
-struct NativeOpusDecoder {
+pub(crate) struct NativeOpusDecoder {
     state: NonNull<OpusDecoderState>,
 }
 
 unsafe impl Send for NativeOpusDecoder {}
 
 impl NativeOpusDecoder {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let mut error = OPUS_OK;
         // SAFETY: libopus initializes and exclusively owns the returned opaque decoder state.
         let state =
@@ -71,7 +71,7 @@ impl NativeOpusDecoder {
         Ok(Self { state })
     }
 
-    fn decode(&mut self, packet: &[u8], pcm: &mut [i16]) -> Result<usize> {
+    pub(crate) fn decode(&mut self, packet: &[u8], pcm: &mut [i16]) -> Result<usize> {
         let packet_len = i32::try_from(packet.len()).context("Opus packet is too large")?;
         // SAFETY: `state` is a live decoder, and `pcm` has room for the maximum Opus frame.
         let decoded = unsafe {
@@ -92,7 +92,7 @@ impl NativeOpusDecoder {
 }
 
 impl NativeOpusDecoder{
-    fn conceal(&mut self,frames:usize,pcm:&mut [i16])->Result<usize>{
+    pub(crate) fn conceal(&mut self,frames:usize,pcm:&mut [i16])->Result<usize>{
         if !super::policy::valid_plc_duration(frames){bail!("invalid PLC duration");}
         let n=unsafe{opus_decode(self.state.as_ptr(),std::ptr::null(),0,pcm.as_mut_ptr(),frames as i32,0)};
         if n<0{bail!("Opus PLC error {n}");}Ok(n as usize)
