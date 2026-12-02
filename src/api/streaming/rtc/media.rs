@@ -34,6 +34,7 @@ pub(crate) struct VideoReceiver {
     home:bool,
     home_last_pressure:Option<Instant>,
     home_grace_ms:u64,home_grace_changes:u64,home_extended_packets:u64,
+    integrity_fast_nacks:u64,integrity_fast_packets:u64,integrity_texture_resyncs:u64,
     track_id: Option<MediaStreamTrackId>,
     receiver_id: Option<RTCRtpReceiverId>,
     ssrc: Option<u32>,
@@ -69,9 +70,10 @@ impl VideoReceiver {
         direct_output: Arc<DirectVideoOutput>,
         home:bool,
     ) -> Result<Self> {
-        if home{crate::diagnostics::step("home_policy","B393_ACTIVE");}
+        if home{crate::diagnostics::step("home_policy","B393_ACTIVE");}else{crate::diagnostics::step("b394_integrity","CLOUD_ONLY_NO_NEW_BUFFER");}
         Ok(Self {
             home,home_last_pressure:None,home_grace_ms:0,home_grace_changes:0,home_extended_packets:0,
+            integrity_fast_nacks:0,integrity_fast_packets:0,integrity_texture_resyncs:0,
             track_id: None,
             receiver_id: None,
             ssrc: None,
@@ -172,6 +174,12 @@ impl VideoReceiver {
     }
     pub(crate) fn drain_decoder(&mut self, keyframe_requested: &mut bool) {
         let mut decode_errors = 0u64;
+        if self.decoder.reference_loss_pending(){
+            self.decoder.begin_resync();self.rtp.wait_for_keyframe();*keyframe_requested=true;
+            self.integrity_texture_resyncs=self.integrity_texture_resyncs.saturating_add(1);
+            self.bitrate.frame_damaged(2);self.stats.dropped=self.stats.dropped.saturating_add(1);
+            crate::diagnostics::step("b394_reference_loss","TEXTURE_GAP_WAIT_CLEAN_IDR");
+        }
         while let Some(result) = self
             .decoder
             .latest_result
@@ -277,15 +285,26 @@ impl VideoReceiver {
     pub(crate) fn request_nack(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
         self.expire_missing(now);
         if self.missing_video_packets.is_empty(){return;}
-        if self.last_nack_report.is_some_and(|last| {
-            now.duration_since(last) < NACK_INTERVAL
-        }) {
-            return;
-        }
+        let since=self.last_nack_report.map(|last|now.saturating_duration_since(last));
+        let normal_due=since.is_none_or(|d|d>=NACK_INTERVAL);
+        // Only use the earlier slot for a new, recent unrequested gap on a
+        // measured usable path. Retries retain the old 35ms cadence.
+        let fast_allowed=!self.home&&crate::streaming::policy::integrity_fast_nack(since.map(|d|d.as_micros() as u64),self.rtt_us,self.jitter_us);
+        if !normal_due&&!fast_allowed{return;}
         let grace=Duration::from_millis(self.nack_grace_ms());
         let mut selected=[0u16;NACK_REPORT_LIMIT];let mut count=0;
-        for (seq,at,_) in &self.missing_video_packets{
-            if now.saturating_duration_since(*at)>=grace && count<NACK_REPORT_LIMIT{selected[count]=*seq;count+=1;}
+        let mut expedited=false;
+        if fast_allowed{
+            for (seq,at,requested) in &self.missing_video_packets{
+                let age=now.saturating_duration_since(*at).as_micros() as u64;
+                if !*requested&&crate::streaming::policy::integrity_fresh_gap(age)&&count<NACK_REPORT_LIMIT{selected[count]=*seq;count+=1;}
+            }
+            expedited=count>0;
+        }
+        if normal_due{
+            for (seq,at,_) in &self.missing_video_packets{
+                if now.saturating_duration_since(*at)>=grace&&count<NACK_REPORT_LIMIT&&!selected[..count].contains(seq){selected[count]=*seq;count+=1;}
+            }
         }
         let nacks:Vec<_>=selected[..count].iter().map(|seq|rtcp::transport_feedbacks::transport_layer_nack::NackPair::new(*seq)).collect();
         if nacks.is_empty() {
@@ -303,6 +322,7 @@ impl VideoReceiver {
             if receiver.write_rtcp(vec![Box::new(nack)]).is_ok() {
                 for (seq,_,requested) in &mut self.missing_video_packets{if selected[..count].contains(seq){*requested=true;}}
                 self.last_nack_report = Some(now);
+                if expedited{self.integrity_fast_nacks=self.integrity_fast_nacks.saturating_add(1);self.integrity_fast_packets=self.integrity_fast_packets.saturating_add(report_count);}
                 self.stats.nack_requests = self.stats.nack_requests.saturating_add(1);
                 self.stats.nack_packets = self.stats.nack_packets.saturating_add(report_count);
             }
@@ -313,6 +333,7 @@ impl VideoReceiver {
     /// Never send 1080p/1440p metadata or renegotiate a larger decoder surface.
     pub(crate) fn adapt_bitrate(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
         if self.home{self.bitrate.observe_home_pressure(self.decoder.pending_count()>=4,self.jitter_us,self.rtt_us);}
+        else{self.bitrate.observe_cloud_pressure(now,self.decoder.pending_count()>=4,self.rtt_us,self.jitter_us);}
         let Some(bitrate) = self.bitrate.sample(now) else { return; };
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
             && let Some(mut receiver) = peer.rtp_receiver(receiver_id) {
@@ -348,6 +369,7 @@ impl VideoReceiver {
         let elapsed = now.duration_since(self.last_stats_report).as_secs_f64();
         self.last_stats_report = now;
         if self.home{crate::diagnostics::home_reorder_window(self.home_grace_ms,self.home_grace_changes,self.home_extended_packets,self.missing_video_packets.len(),self.jitter_us,self.rtt_us);self.home_grace_changes=0;self.home_extended_packets=0;}
+        if !self.home{crate::diagnostics::integrity_window(self.integrity_fast_nacks,self.integrity_fast_packets,self.integrity_texture_resyncs);self.integrity_fast_nacks=0;self.integrity_fast_packets=0;self.integrity_texture_resyncs=0;}
         let rx_mbps = (self.stats.rx_payload_bytes as f64) * 8.0
             / elapsed / 1_000_000.0;
         self.stats.rx_payload_bytes = 0;

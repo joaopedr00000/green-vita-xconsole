@@ -268,3 +268,50 @@ pub fn home_reorder_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,re
   assert_eq!(home_reorder_grace_ms(48,20_000,Some(100_000),true,true),48);
  }
 }
+
+
+// B394: explicit bounds for first-time RTP requests. No additional hold time.
+pub fn integrity_fast_nack(since_us:Option<u64>,rtt_us:Option<u64>,jitter_us:u64)->bool{
+ since_us.is_none_or(|v|v>=12_000)&&rtt_us.is_some_and(|v|(1..=60_000).contains(&v))&&jitter_us<=4_000
+}
+pub fn integrity_fresh_gap(age_us:u64)->bool{(6_000..=40_000).contains(&age_us)}
+pub fn integrity_cloud_pressure(backlog:bool,rtt:Option<u64>,jitter:u64)->bool{backlog&&(jitter>=10_000||rtt.is_some_and(|v|v>=100_000))}
+
+// RFC 6184 FU-A fragment shape only, not pixel validation. Leave other
+// packet formats to the existing depacketizer. An incomplete fragmented NAL
+// must not be submitted as a complete reference picture.
+#[derive(Default)]
+pub struct FuIntegrity{open:Option<u8>}
+impl FuIntegrity{
+ pub fn observe(&mut self,payload:&[u8])->bool{
+  let Some(&header)=payload.first()else{return false;};
+  if header&0x1f!=28{return self.open.is_none();}
+  if payload.len()<2{return false;}
+  let flags=payload[1];let start=flags&0x80!=0;let end=flags&0x40!=0;
+  let kind=flags&0x1f;let key=(header&0xe0)|kind;
+  if !(1..=23).contains(&kind)||flags&0x20!=0||(start&&end){return false;}
+  if start{if self.open.is_some(){return false;}self.open=Some(key);true}
+  else if self.open!=Some(key){false}
+  else{if end{self.open=None;}true}
+ }
+ pub fn complete(&self)->bool{self.open.is_none()}
+}
+#[cfg(test)]mod b394_integrity_tests{
+ use super::*;
+ #[test]fn fast_nack_only_recent_new_gap_on_usable_link(){
+  assert!(integrity_fast_nack(Some(12_000),Some(30_000),4_000));
+  assert!(integrity_fast_nack(None,Some(1),0));
+  assert!(!integrity_fast_nack(Some(11_999),Some(30_000),0));
+  assert!(!integrity_fast_nack(None,None,0));
+  assert!(!integrity_fast_nack(None,Some(60_001),0));
+  assert!(!integrity_fast_nack(None,Some(30_000),4_001));
+  for (v,ok) in [(0,false),(5999,false),(6000,true),(40000,true),(40001,false)]{assert_eq!(integrity_fresh_gap(v),ok);}
+ }
+ #[test]fn only_combined_pressure(){assert!(!integrity_cloud_pressure(false,Some(500_000),20_000));assert!(!integrity_cloud_pressure(true,Some(99_999),9999));assert!(integrity_cloud_pressure(true,Some(100_000),0));assert!(integrity_cloud_pressure(true,None,10_000));}
+ #[test]fn complete_fu_and_single_nals(){
+  let mut f=FuIntegrity::default();assert!(f.observe(&[0x7c,0x85,1]));assert!(!f.complete());assert!(f.observe(&[0x7c,0x05,2]));assert!(f.observe(&[0x7c,0x45,3]));assert!(f.complete());assert!(f.observe(&[0x61,1]));assert!(f.complete());
+ }
+ #[test]fn rejects_invalid_fragment_sequences(){
+  let mut f=FuIntegrity::default();assert!(!f.observe(&[0x7c,0x45,1]));assert!(!f.observe(&[0x7c,0xc5,1]));assert!(!f.observe(&[0x7c]));assert!(f.observe(&[0x7c,0x85,1]));assert!(!f.observe(&[0x7c,0x41,1]));assert!(!f.observe(&[0x61,1]));assert!(!f.complete());
+ }
+}

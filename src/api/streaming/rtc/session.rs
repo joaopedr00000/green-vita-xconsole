@@ -160,6 +160,12 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             let stalled=self.last_decoded_at.is_some_and(|at|now.saturating_duration_since(at)>=Duration::from_millis(750));
             keyframe_requested|=crate::streaming::policy::home_keyframe_due(self.video.waiting_for_keyframe(),stalled,self.video.recent_rtp(now));
         }
+        // Cloud: retry only during a real post-startup stall with ongoing RTP
+        // and a broken reference chain; preserve the global 500ms PLI cooldown.
+        if !self.home&&self.connection_state==RTCPeerConnectionState::Connected&&self.video.received_packet{
+            let stalled=self.last_decoded_at.is_some_and(|at|now.saturating_duration_since(at)>=Duration::from_millis(500));
+            keyframe_requested|=crate::streaming::policy::home_keyframe_due(self.video.waiting_for_keyframe(),stalled,self.video.recent_rtp(now));
+        }
         self.request_keyframe(keyframe_requested, now);
         if self.connection_state == RTCPeerConnectionState::Connected {
             self.video.set_rtt_us(self.rtt.as_ref().filter(|r|r.age()<Duration::from_secs(10)).map(|r|r.current_us));
@@ -314,7 +320,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         }
 
         self.last_keyframe_request = Some(now);
-        if self.home{crate::diagnostics::step("home_recovery","KEYFRAME_REQUEST");}
+        if self.home{crate::diagnostics::step("home_recovery","KEYFRAME_REQUEST");}else{crate::diagnostics::step("b394_integrity_pli","KEYFRAME_REQUEST");}
         self.backend.notify_keyframe_requested(&mut self.peer);
         self.video.request_keyframe(&mut self.peer);
     }

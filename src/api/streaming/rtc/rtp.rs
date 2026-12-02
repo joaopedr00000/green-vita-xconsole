@@ -132,6 +132,7 @@ impl PendingVideoFrame {
         &self,
         depacketizer: &mut H264Packet,
         expected_sequence: Option<u16>,
+        strict:bool,
     ) -> FrameAssembly {
         let Some(marker_sequence) = self.marker_sequence() else {
             return FrameAssembly::Pending;
@@ -156,7 +157,9 @@ impl PendingVideoFrame {
 
         *depacketizer = H264Packet::default();
         let mut data = Vec::new();
+        let mut fragments=crate::streaming::policy::FuIntegrity::default();
         for packet in packets {
+            if strict&&!fragments.observe(&packet.payload){*depacketizer=H264Packet::default();return FrameAssembly::Invalid;}
             let Ok(nalu) = depacketizer.depacketize(&packet.payload) else {
                 *depacketizer = H264Packet::default();
                 return FrameAssembly::Invalid;
@@ -168,6 +171,7 @@ impl PendingVideoFrame {
             }
         }
         *depacketizer = H264Packet::default();
+        if strict&&!fragments.complete(){return FrameAssembly::Invalid;}
         FrameAssembly::Complete {
             data: Bytes::from(data),
             marker_sequence,
@@ -305,7 +309,7 @@ impl VideoRtp {
         let assembly = self
             .pending
             .as_ref()
-            .map(|pending| pending.assemble(&mut self.depacketizer, self.next_sequence));
+            .map(|pending| pending.assemble(&mut self.depacketizer, self.next_sequence,worker.integrity_enabled()));
         let Some(assembly) = assembly else {
             return stats;
         };
@@ -441,6 +445,14 @@ impl VideoRtp {
             return;
         }
 
+        // Cloud test: a permanently incomplete AU might carry a reference,
+        // so do not continue dependent pictures on an uncertain chain.
+        // No added reorder wait. The previous good image remains displayed.
+        if worker.integrity_enabled(){
+            worker.begin_resync();self.waiting_for_keyframe=true;self.needs_clean_idr=true;self.damage_score=0;
+            crate::diagnostics::step("b394_reference_loss","INCOMPLETE_OR_INVALID_AU_WAIT_CLEAN_IDR");
+            return;
+        }
         self.damage_score = self.damage_score.saturating_add(1);
         let source_fps = self
             .source_frame_duration_us

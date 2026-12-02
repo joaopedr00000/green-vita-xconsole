@@ -21,6 +21,7 @@ const CLEAN_INCREASE_STEP_BPS: u32 = 1_000_000;
 pub(crate) struct AdaptiveBitrate {
     home:bool,
     home_pressure:bool,
+    cloud_pressure_since:Option<Instant>,cloud_pressure:bool,
     target_bps: u32,
     profile: StreamProfile,
     window_started: Instant,
@@ -43,13 +44,22 @@ impl AdaptiveBitrate {
     pub(crate) fn observe_home_pressure(&mut self,backlog:bool,jitter:u64,rtt:Option<u64>){
         if self.home{self.home_pressure|=backlog||jitter>=10_000||rtt.is_some_and(|v|v>=100_000);}
     }
+    pub(crate) fn observe_cloud_pressure(&mut self,now:Instant,backlog:bool,rtt:Option<u64>,jitter:u64){
+        if self.home{return;}
+        // Require sustained simultaneous queue and network pressure; no cap
+        // on clean sessions, and isolated RTT spikes alone do not reduce rate.
+        if crate::streaming::policy::integrity_cloud_pressure(backlog,rtt,jitter){
+            let start=*self.cloud_pressure_since.get_or_insert(now);
+            if now.saturating_duration_since(start)>=Duration::from_millis(250){self.cloud_pressure=true;}
+        }else{self.cloud_pressure_since=None;}
+    }
     fn with_profile(profile: StreamProfile) -> Self {Self::with_session_profile(profile,false)}
     fn with_session_profile(profile:StreamProfile,home:bool)->Self{
         let now = Instant::now();
         let saved_hint=if home{0}else{read_hint(profile)};
         let initial=if home{crate::streaming::policy::home_initial_bps(profile.starting_bitrate(),profile.bitrate_cap())}else{crate::streaming::policy::bounded_link_hint(profile.starting_bitrate(),profile.bitrate_cap(),saved_hint)};
         Self {
-            home,home_pressure:false,
+            home,home_pressure:false,cloud_pressure_since:None,cloud_pressure:false,
             target_bps: if home{initial}else{initial.clamp(MIN_BPS, profile.bitrate_cap())},
             profile,
             window_started: now,
@@ -94,9 +104,10 @@ impl AdaptiveBitrate {
         }else if now.duration_since(self.window_started) >= WINDOW {
             // Multiple bad frames in a short window are stronger evidence than
             // one lost packet, which NACK may already be repairing.
-            if self.damaged_frames >= 2 {
+            if self.damaged_frames >= 2 || self.cloud_pressure {
                 let reduced = (self.target_bps * 4 / 5).max(MIN_BPS);
                 changed = reduced != self.target_bps;
+                if changed&&self.cloud_pressure{crate::diagnostics::step("b394_integrity_bitrate","SUSTAINED_QUEUE_NETWORK_PRESSURE_REDUCE");}
                 self.target_bps = reduced;
                 self.last_increase = now;
             } else if self.damaged_frames == 0
@@ -108,6 +119,7 @@ impl AdaptiveBitrate {
             }
             self.packets = 0;
             self.damaged_frames = 0;
+            self.cloud_pressure=false;
             self.window_started = now;
         }
         if changed || self.last_feedback.is_none_or(|last|

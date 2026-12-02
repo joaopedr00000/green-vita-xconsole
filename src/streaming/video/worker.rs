@@ -36,6 +36,7 @@ pub struct VideoDecodeWorker {
     access_units: Sender<QueuedAccessUnit>,
     commands: Sender<DecoderCommand>,
     generation: Arc<AtomicU64>,
+    failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
     pub(crate) latest_result: Arc<Mutex<Option<DecodeResult>>>,
     pub(crate) result_ready: Arc<tokio::sync::Notify>,
@@ -51,6 +52,8 @@ impl VideoDecodeWorker {
         let (commands, worker_commands) = unbounded();
         let generation = Arc::new(AtomicU64::new(0));
         let worker_generation = Arc::clone(&generation);
+        let failed_generation=Arc::new(AtomicU64::new(u64::MAX));
+        let worker_failed_generation=Arc::clone(&failed_generation);
         let primed_generation=Arc::new(AtomicU64::new(u64::MAX));
         let worker_primed=Arc::clone(&primed_generation);
         let latest_result = Arc::new(Mutex::new(None));
@@ -68,6 +71,7 @@ impl VideoDecodeWorker {
                     worker_access_units,
                     worker_commands,
                     worker_generation,
+                    worker_failed_generation,
                     worker_primed,
                     worker_latest_result,
                     worker_result_ready,
@@ -83,6 +87,7 @@ impl VideoDecodeWorker {
             access_units,
             commands,
             generation,
+            failed_generation,
             primed_generation,
             latest_result,
             result_ready,
@@ -90,6 +95,9 @@ impl VideoDecodeWorker {
     }
 
     pub(crate) fn pending_count(&self)->usize{self.access_units.len()}
+    pub(crate) fn integrity_enabled(&self)->bool{!self.home}
+    // Separate generation-tagged fault channel: a newer picture cannot overwrite it.
+    pub(crate) fn reference_loss_pending(&self)->bool{!self.home&&self.failed_generation.load(Ordering::Acquire)==self.generation.load(Ordering::Acquire)}
 
     pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>,feed_period_us:u64) -> bool {
         let generation=self.generation.load(Ordering::Acquire);
@@ -163,6 +171,7 @@ fn run_decode_loop(
     access_units: Receiver<QueuedAccessUnit>,
     commands: Receiver<DecoderCommand>,
     generation: Arc<AtomicU64>,
+    failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
     latest_result: Arc<Mutex<Option<DecodeResult>>>,
     result_ready: Arc<tokio::sync::Notify>,
@@ -195,6 +204,7 @@ fn run_decode_loop(
                     &mut au_enabled,
                     config,
                     &generation,
+                    &failed_generation,
                     &primed_generation,
                     &latest_result,
                     &result_ready,
@@ -213,6 +223,7 @@ fn decode_queued_access_unit(
     au_enabled:&mut bool,
     config: DecoderConfig,
     generation: &AtomicU64,
+    failed_generation:&AtomicU64,
     primed_generation:&AtomicU64,
     latest_result: &Mutex<Option<DecodeResult>>,
     result_ready: &tokio::sync::Notify,
@@ -222,7 +233,7 @@ fn decode_queued_access_unit(
     pull_allowed:&mut bool,
 ) {
     let remaining=access_units.len();
-    if access_unit.generation != generation.load(Ordering::Acquire) {
+    if access_unit.generation != generation.load(Ordering::Acquire) || (!access_unit.home&&failed_generation.load(Ordering::Acquire)==access_unit.generation) {
         return;
     }
 
@@ -244,6 +255,11 @@ fn decode_queued_access_unit(
         // Do not decode until the renderer has registered its three GXM textures. There is no
         // legacy output buffer to copy from anymore.
         metrics::METRICS.skipped.fetch_add(1, Ordering::Relaxed);
+        if !access_unit.home&&access_unit.generation==generation.load(Ordering::Acquire){
+            failed_generation.store(access_unit.generation,Ordering::Release);
+            crate::diagnostics::step("b394_texture_gap","AU_NOT_SUBMITTED_WAIT_CLEAN_IDR");
+            result_ready.notify_one();
+        }
         return;
     };
     let texture_acquired_at=Instant::now();
