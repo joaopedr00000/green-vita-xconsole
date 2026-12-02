@@ -218,3 +218,53 @@ pub fn rtt_nack_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,recovering:bool)->u
  match rtt{Some(1..=60_000)=>base.min((4+jitter.div_ceil(1000)).clamp(4,8)),_=>base}
 }
 #[cfg(test)]mod b412_tests{use super::*;#[test]fn fresh_rtt_and_jitter_only(){assert_eq!(rtt_nack_grace_ms(12,1000,Some(24000),false),5);assert_eq!(rtt_nack_grace_ms(12,5000,Some(24000),false),12);assert_eq!(rtt_nack_grace_ms(12,0,None,false),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(24000),true),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(100000),false),12);}}
+
+// Remote Play only. REMB is a request, not a guaranteed bitrate cap.
+pub fn home_initial_bps(start:u32,cap:u32)->u32{start.min(3_500_000).min(cap)}
+pub fn home_next_bps(current:u32,cap:u32,bad:bool,clean:bool,clean_secs:u64)->u32{
+ if bad{(current.saturating_mul(3)/4).max(1_800_000).min(cap)}
+ else if clean&&clean_secs>=30{current.saturating_add(500_000).min(cap)}
+ else{current}
+}
+pub fn home_keyframe_due(waiting:bool,stalled:bool,recent_rtp:bool)->bool{recent_rtp&&stalled&&waiting}
+#[cfg(test)]mod home_policy_tests{
+ use super::*;
+ #[test]fn rate_bounds_and_recovery(){
+ assert_eq!(home_initial_bps(6_000_000,6_000_000),3_500_000);
+ assert_eq!(home_next_bps(3_500_000,6_000_000,true,false,0),2_625_000);
+ assert_eq!(home_next_bps(2_000_000,6_000_000,true,false,0),1_800_000);
+ assert_eq!(home_next_bps(1_800_000,6_000_000,true,false,0),1_800_000);
+ assert_eq!(home_next_bps(2_500_000,6_000_000,false,true,29),2_500_000);
+ assert_eq!(home_next_bps(2_500_000,6_000_000,false,true,30),3_000_000);
+ assert_eq!(home_next_bps(5_800_000,6_000_000,false,true,30),6_000_000);
+ }
+ #[test]fn no_spurious_idle_requests(){
+ assert!(!home_keyframe_due(true,true,false));assert!(!home_keyframe_due(false,false,true));
+ assert!(!home_keyframe_due(true,false,true));assert!(!home_keyframe_due(false,true,true));assert!(home_keyframe_due(true,true,true));
+ }
+}
+
+// B392 / B416: extend only Remote Play's incomplete-frame window under
+// pressure. A healthy link retains the original profile; Quality may already
+// request more than 32ms, so do not silently narrow that existing policy.
+// The modeled 20ms retransmit was NOT a measurement of real RTCP RTT.
+pub fn home_reorder_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,recent:bool)->u64{
+ if !missing&&!recent&&jitter<5_000{return base;}
+ let mut extra=24u64;
+ if jitter>=10_000{extra=32;}
+ if missing{if let Some(r)=rtt.filter(|v|*v>0){extra=extra.max((r.div_ceil(1000).saturating_add(8)).clamp(24,32));}}
+ base.max(extra)
+}
+#[cfg(test)]mod b392_home_tests{
+ use super::*;
+ #[test]fn pressure_only_and_existing_profile(){
+  assert_eq!(home_reorder_grace_ms(8,0,Some(100_000),false,false),8);
+  assert_eq!(home_reorder_grace_ms(16,5_000,None,false,false),24);
+  assert_eq!(home_reorder_grace_ms(16,0,None,true,false),24);
+  assert_eq!(home_reorder_grace_ms(16,0,Some(20_000),true,false),28);
+  assert_eq!(home_reorder_grace_ms(16,0,Some(90_000),true,false),32);
+  assert_eq!(home_reorder_grace_ms(8,0,None,false,true),24);
+  assert_eq!(home_reorder_grace_ms(16,10_000,None,false,false),32);
+  assert_eq!(home_reorder_grace_ms(48,20_000,Some(100_000),true,true),48);
+ }
+}

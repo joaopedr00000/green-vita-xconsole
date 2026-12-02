@@ -21,6 +21,7 @@ struct QueuedAccessUnit {
     rtp_timestamp:u32,nal_mask:u32,
     encoded_size:Option<(u32,u32)>,
     generation: u64,
+    home:bool,
 }
 
 enum DecoderCommand {
@@ -31,6 +32,7 @@ enum DecoderCommand {
 pub(crate) type DecodeResult = Result<DecodedFrame, String>;
 
 pub struct VideoDecodeWorker {
+    home:bool,
     access_units: Sender<QueuedAccessUnit>,
     commands: Sender<DecoderCommand>,
     generation: Arc<AtomicU64>,
@@ -40,7 +42,7 @@ pub struct VideoDecodeWorker {
 }
 
 impl VideoDecodeWorker {
-    pub fn spawn(config: DecoderConfig, direct_output: Arc<DirectVideoOutput>) -> Result<Self> {
+    pub fn spawn(config: DecoderConfig, direct_output: Arc<DirectVideoOutput>,home:bool) -> Result<Self> {
         let decoder =
             HwVideoDecoder::new(config).context("failed to create hardware H264 decoder")?;
         metrics::clear_stages();
@@ -77,6 +79,7 @@ impl VideoDecodeWorker {
             .context("failed to spawn video decode worker")?;
 
         Ok(Self {
+            home,
             access_units,
             commands,
             generation,
@@ -85,6 +88,8 @@ impl VideoDecodeWorker {
             result_ready,
         })
     }
+
+    pub(crate) fn pending_count(&self)->usize{self.access_units.len()}
 
     pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>,feed_period_us:u64) -> bool {
         let generation=self.generation.load(Ordering::Acquire);
@@ -102,6 +107,7 @@ impl VideoDecodeWorker {
             feed_period_us,
             clean_idr,rtp_timestamp,nal_mask,encoded_size,
             generation,
+            home:self.home,
         };
         match self.access_units.try_send(access_unit) {
             Ok(()) => true,
@@ -223,7 +229,11 @@ fn decode_queued_access_unit(
     // Wait before reserving a renderer texture, never while holding its lock.
     // Recheck generation after sleeping so reset/stop does not submit stale AUs.
     let pace_started=Instant::now();
-    let wait=decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64));
+    let wait=if access_unit.home{
+        decoder.as_mut().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.home_feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64,access_unit.source_duration_us,access_unit.clean_idr))
+    }else{
+        decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64))
+    };
     if wait>0{std::thread::sleep(std::time::Duration::from_micros(wait));}
     let paced_wait_us=if wait>0{pace_started.elapsed().as_micros() as u64}else{0};
     if access_unit.generation!=generation.load(Ordering::Acquire){return;}

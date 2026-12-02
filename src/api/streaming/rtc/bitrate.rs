@@ -19,6 +19,8 @@ const CLEAN_INCREASE_INTERVAL: Duration = Duration::from_secs(20);
 const CLEAN_INCREASE_STEP_BPS: u32 = 1_000_000;
 
 pub(crate) struct AdaptiveBitrate {
+    home:bool,
+    home_pressure:bool,
     target_bps: u32,
     profile: StreamProfile,
     window_started: Instant,
@@ -34,12 +36,21 @@ impl AdaptiveBitrate {
         Self::with_profile(active_stream_profile())
     }
 
-    fn with_profile(profile: StreamProfile) -> Self {
+    pub(crate) fn for_session(home:bool)->Self{
+        if !home{return Self::new();}
+        Self::with_session_profile(active_stream_profile(),true)
+    }
+    pub(crate) fn observe_home_pressure(&mut self,backlog:bool,jitter:u64,rtt:Option<u64>){
+        if self.home{self.home_pressure|=backlog||jitter>=10_000||rtt.is_some_and(|v|v>=100_000);}
+    }
+    fn with_profile(profile: StreamProfile) -> Self {Self::with_session_profile(profile,false)}
+    fn with_session_profile(profile:StreamProfile,home:bool)->Self{
         let now = Instant::now();
-        let saved_hint=read_hint(profile);
-        let initial=crate::streaming::policy::bounded_link_hint(profile.starting_bitrate(),profile.bitrate_cap(),saved_hint);
+        let saved_hint=if home{0}else{read_hint(profile)};
+        let initial=if home{crate::streaming::policy::home_initial_bps(profile.starting_bitrate(),profile.bitrate_cap())}else{crate::streaming::policy::bounded_link_hint(profile.starting_bitrate(),profile.bitrate_cap(),saved_hint)};
         Self {
-            target_bps: initial.clamp(MIN_BPS, profile.bitrate_cap()),
+            home,home_pressure:false,
+            target_bps: if home{initial}else{initial.clamp(MIN_BPS, profile.bitrate_cap())},
             profile,
             window_started: now,
             last_increase: now,
@@ -70,7 +81,17 @@ impl AdaptiveBitrate {
             return None;
         }
         let mut changed = false;
-        if now.duration_since(self.window_started) >= WINDOW {
+        if self.home{
+            if now.saturating_duration_since(self.window_started)>=Duration::from_secs(1){
+                let bad=self.damaged_frames>=2||self.home_pressure;
+                let clean=self.damaged_frames==0&&!self.home_pressure;
+                let next=crate::streaming::policy::home_next_bps(self.target_bps,self.profile.bitrate_cap(),bad,clean,now.saturating_duration_since(self.last_increase).as_secs());
+                changed=next!=self.target_bps;
+                if bad||!clean||changed{self.last_increase=now;}
+                if changed{crate::diagnostics::home_bitrate_change(self.target_bps,next,self.damaged_frames,self.home_pressure);}
+                self.target_bps=next;self.packets=0;self.damaged_frames=0;self.home_pressure=false;self.window_started=now;
+            }
+        }else if now.duration_since(self.window_started) >= WINDOW {
             // Multiple bad frames in a short window are stronger evidence than
             // one lost packet, which NACK may already be repairing.
             if self.damaged_frames >= 2 {
@@ -105,7 +126,7 @@ impl AdaptiveBitrate {
 
 impl Drop for AdaptiveBitrate{
     fn drop(&mut self){
-        if cfg!(test) || self.peak_healthy==0{return;}
+        if cfg!(test) || self.home || self.peak_healthy==0{return;}
         let hint=crate::streaming::policy::bounded_link_hint(self.profile.starting_bitrate(),self.profile.bitrate_cap(),self.peak_healthy.saturating_add(500_000).max(self.saved_hint));
         let _=std::fs::write(hint_path(self.profile),hint.to_string());
     }

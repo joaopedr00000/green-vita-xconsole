@@ -303,3 +303,29 @@ pub(crate) fn recovery_floor_us(period:u64,seq:u64,queued:usize,age:u64)->u64{
  }
  #[test]fn catchup(){assert_eq!(recovery_floor_us(33333,100,2,66666),28333);assert_eq!(recovery_floor_us(33333,100,1,100000),29999);assert_eq!(recovery_floor_us(16667,100,5,100000),15000);assert_eq!(recovery_floor_us(33333,1,5,100000),33333);}
 }
+
+// Remote Play only: never change B386's cloud floor, warmup, IDR or pull policy.
+pub(crate) fn home_b393_floor_us(period:u64,seq:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
+ let base=recovery_floor_us(period,seq,queued,age);
+ if idr||seq<16{return base;}
+ if period==16_667&&queued>=3&&age>=50_000&&raw.is_some_and(|v|(13_000..=20_000).contains(&v)){base.min(12_000)}
+ else if period==33_333&&queued>=2&&age>=66_666&&raw.is_some_and(|v|(27_000..=40_000).contains(&v)){base.min(19_999)}
+ else{base}
+}
+#[cfg(test)]mod b393_home_tests{
+ use super::*;
+ #[test]fn conditional_burst_catchup(){
+  assert_eq!(home_b393_floor_us(16667,100,3,50000,Some(16667),false),12000);
+  assert_eq!(home_b393_floor_us(33333,100,2,66666,Some(33333),false),19999);
+  for p in [16667,33333]{for q in 0..7{for a in [0,49_999,50_000,66_666,200_000]{
+   for raw in [None,Some(16667),Some(33333)]{
+    assert_eq!(home_b393_floor_us(p,100,q,a,raw,true),recovery_floor_us(p,100,q,a));
+    assert_eq!(home_b393_floor_us(p,15,q,a,raw,false),recovery_floor_us(p,15,q,a));
+   }
+   assert_eq!(home_b393_floor_us(p,100,q,a,None,false),recovery_floor_us(p,100,q,a));
+  }}}
+  assert_eq!(home_b393_floor_us(16667,100,2,50000,Some(16667),false),15000);
+  assert_eq!(home_b393_floor_us(16667,100,3,49999,Some(16667),false),15000);
+  assert_eq!(home_b393_floor_us(33333,100,1,100000,Some(33333),false),29999);
+ }
+}

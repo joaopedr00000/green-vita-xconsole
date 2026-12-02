@@ -1,6 +1,6 @@
 [package]
 name = "green-vita-updater-tests"
-version = "0.3.8"
+version = "0.3.9-beta.2"
 edition = "2024"
 [dependencies]
 anyhow="1"

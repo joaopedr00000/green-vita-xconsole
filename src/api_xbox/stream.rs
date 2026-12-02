@@ -45,6 +45,7 @@ pub struct Stream {
     pub state: StreamState,
     /// True only for the experimental xgpuconsole play attempt.
     pub(crate) is_console: bool,
+    pub(crate) is_home: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +76,7 @@ impl Stream {
             session_path: response.session_path,
             state: StreamState::New,
             is_console,
+            is_home: false,
         }
     }
 

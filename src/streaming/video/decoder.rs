@@ -291,6 +291,7 @@ pub struct HwVideoDecoder {
     ever_output:bool,
     last_input_pts:u64,last_output_pts:Option<u64>,pull_stats:super::timing::PullStats,probe:super::timing::PullProbe,last_lag_log:Option<Instant>,last_empty_log:Option<Instant>,
     normalize_au:bool, au_stats:AuStats,
+    home_accelerated:u64,home_saved_us:u64,
 }
 #[derive(Default)]
 struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u64,prep_us:u64,prep_max_us:u64}
@@ -303,13 +304,21 @@ impl HwVideoDecoder {
         Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default()})
+            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0})
     }
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
     pub(super) fn feed_wait_us(&self,period:u64,queued:usize,age:u64)->u64{
         self.last_submit.map_or(0,|at|super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
+    }
+    pub(super) fn home_feed_wait_us(&mut self,period:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
+        let Some(at)=self.last_submit else{return 0;};
+        let elapsed=at.elapsed().as_micros() as u64;
+        let base=super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(elapsed);
+        let wait=super::timing::home_b393_floor_us(period,self.seq,queued,age,raw,idr).saturating_sub(elapsed);
+        if wait<base{self.home_accelerated=self.home_accelerated.saturating_add(1);self.home_saved_us=self.home_saved_us.saturating_add(base-wait);}
+        wait
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
     pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}self.probe.delay(self.seq,self.pending.len(),period,raw,age)}
@@ -410,6 +419,7 @@ impl HwVideoDecoder {
             crate::diagnostics::decoder_cadence_window(self.period_us,self.over_budget,self.matched,self.empty_vcl,self.empty_other);
             crate::diagnostics::decoder_calls_by_result(&self.calls_by_result);
             crate::diagnostics::decoder_pacing_window(&self.pacing,feed_period_us);
+            if self.home_accelerated>0{crate::diagnostics::home_catchup_window(feed_period_us,self.home_accelerated,self.home_saved_us);self.home_accelerated=0;self.home_saved_us=0;}
             let ps=&self.pull_stats;
             crate::diagnostics::decoder_pull_window(ps,self.pending.len());
             self.pull_stats=Default::default();

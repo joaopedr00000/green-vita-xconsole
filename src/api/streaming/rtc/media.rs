@@ -31,6 +31,9 @@ struct VideoStats {
 }
 
 pub(crate) struct VideoReceiver {
+    home:bool,
+    home_last_pressure:Option<Instant>,
+    home_grace_ms:u64,home_grace_changes:u64,home_extended_packets:u64,
     track_id: Option<MediaStreamTrackId>,
     receiver_id: Option<RTCRtpReceiverId>,
     ssrc: Option<u32>,
@@ -59,23 +62,28 @@ pub(crate) struct VideoReceiver {
 
 impl VideoReceiver {
     pub(crate) fn decoded_frame_id(&self)->u64{self.next_frame_id}
+    pub(crate) fn waiting_for_keyframe(&self)->bool{self.rtp.waiting_for_keyframe()}
+    pub(crate) fn recent_rtp(&self,now:Instant)->bool{self.last_rtp_arrival.is_some_and(|(at,_)|now.saturating_duration_since(at)<Duration::from_millis(250))}
     pub(crate) fn new(
         config: DecoderConfig,
         direct_output: Arc<DirectVideoOutput>,
+        home:bool,
     ) -> Result<Self> {
+        if home{crate::diagnostics::step("home_policy","B393_ACTIVE");}
         Ok(Self {
+            home,home_last_pressure:None,home_grace_ms:0,home_grace_changes:0,home_extended_packets:0,
             track_id: None,
             receiver_id: None,
             ssrc: None,
             rtp: rtp::VideoRtp::new(),
-            decoder: VideoDecodeWorker::spawn(config, direct_output)?,
+            decoder: VideoDecodeWorker::spawn(config, direct_output,home)?,
             latest_frame: None,
             next_frame_id: 0,
             received_packet: false,
             last_stats_report: Instant::now(),
             session_started_at:Instant::now(),
             stats: VideoStats::default(),
-            bitrate: AdaptiveBitrate::new(),
+            bitrate: AdaptiveBitrate::for_session(home),
             last_decoder_error_logged: None,
             pending_recovery_log: false,
             expected_video_sequence: None,
@@ -106,6 +114,7 @@ impl VideoReceiver {
         self.last_nack_report = None;
         self.last_rtp_arrival = None;
         self.jitter_us = 0;self.rtt_us=None;
+        self.home_last_pressure=None;self.home_grace_ms=0;self.home_grace_changes=0;self.home_extended_packets=0;
         self.cadence=Default::default();
     }
 
@@ -130,6 +139,15 @@ impl VideoReceiver {
             StreamProfile::Quality => (32 + jitter_ms).clamp(32, 48),
         };
         let grace_ms=crate::streaming::policy::adaptive_reorder_grace_ms(grace_ms,crate::settings::latency_mode(),self.profile==StreamProfile::LowLatency,self.jitter_us,self.rtp.waiting_for_keyframe()||!self.missing_video_packets.is_empty());
+        let grace_ms=if self.home{
+            let missing=!self.missing_video_packets.is_empty();
+            if missing||self.jitter_us>=5_000{self.home_last_pressure=Some(now);}
+            let recent=self.home_last_pressure.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_secs(1));
+            let chosen=crate::streaming::policy::home_reorder_grace_ms(grace_ms,self.jitter_us,self.rtt_us,missing,recent);
+            if chosen!=self.home_grace_ms{self.home_grace_changes=self.home_grace_changes.saturating_add(1);self.home_grace_ms=chosen;}
+            if chosen>grace_ms{self.home_extended_packets=self.home_extended_packets.saturating_add(1);}
+            chosen
+        }else{grace_ms};
         self.rtp.set_reorder_grace_ms(grace_ms);
         self.bitrate.packet_received();
         let sample_stats = self.rtp.receive(&self.decoder, packet, keyframe_requested);
@@ -294,6 +312,7 @@ impl VideoReceiver {
     /// RTCP REMB is a bounded receiver request; the service may ignore it.
     /// Never send 1080p/1440p metadata or renegotiate a larger decoder surface.
     pub(crate) fn adapt_bitrate(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
+        if self.home{self.bitrate.observe_home_pressure(self.decoder.pending_count()>=4,self.jitter_us,self.rtt_us);}
         let Some(bitrate) = self.bitrate.sample(now) else { return; };
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
             && let Some(mut receiver) = peer.rtp_receiver(receiver_id) {
@@ -328,6 +347,7 @@ impl VideoReceiver {
         }
         let elapsed = now.duration_since(self.last_stats_report).as_secs_f64();
         self.last_stats_report = now;
+        if self.home{crate::diagnostics::home_reorder_window(self.home_grace_ms,self.home_grace_changes,self.home_extended_packets,self.missing_video_packets.len(),self.jitter_us,self.rtt_us);self.home_grace_changes=0;self.home_extended_packets=0;}
         let rx_mbps = (self.stats.rx_payload_bytes as f64) * 8.0
             / elapsed / 1_000_000.0;
         self.stats.rx_payload_bytes = 0;

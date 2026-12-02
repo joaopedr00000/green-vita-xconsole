@@ -19,6 +19,7 @@ const INITIAL_VIDEO_GRACE: Duration = Duration::from_millis(500);
 const INITIAL_VIDEO_KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(crate) struct RtcSessionConfig {
+    pub home: bool,
     pub stun_server: &'static str,
     pub route_probe: &'static str,
     pub audio_sample_rate: u32,
@@ -52,6 +53,7 @@ pub(crate) struct RtcSession<B: RtcSessionBackend> {
     pub connection_state: RTCPeerConnectionState,
     pub(crate) video: VideoReceiver,
     pub(crate) audio: AudioReceiver,
+    home:bool,
     last_keyframe_request: Option<Instant>,
     last_decoded_at:Option<Instant>,
     last_decoded_id:u64,
@@ -73,7 +75,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     ) -> Result<Self> {
         let transport =
             RtcTransport::bind(&mut peer, config.stun_server, config.route_probe).await?;
-        let video = VideoReceiver::new(config.decoder, direct_output)?;
+        let video = VideoReceiver::new(config.decoder, direct_output,config.home)?;
 
         Ok(Self {
             peer,
@@ -82,6 +84,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             connection_state: RTCPeerConnectionState::New,
             video,
             audio: AudioReceiver::new(config.audio_sample_rate, config.audio_payload_type),
+            home:config.home,
             last_keyframe_request: None,
             last_decoded_at:None,last_decoded_id:0,stall_pli_sent:false,
             initial_video_watchdog_started_at: None,
@@ -150,6 +153,12 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             let elapsed=now.saturating_duration_since(at);
             if elapsed>=Duration::from_secs(8){crate::diagnostics::step("video_watchdog","STALL_8S");self.close()?;self.connection_state=RTCPeerConnectionState::Closed;}
             else if elapsed>=Duration::from_secs(4) && !self.stall_pli_sent{keyframe_requested=true;self.stall_pli_sent=true;crate::diagnostics::step("video_watchdog","PLI_4S");}
+        }
+        // Home only: retry on confirmed post-startup stalls while awaiting IDR and
+        // RTP still arrives. Avoid extra PLI bursts during healthy decoding.
+        if self.home&&self.connection_state==RTCPeerConnectionState::Connected&&self.video.received_packet{
+            let stalled=self.last_decoded_at.is_some_and(|at|now.saturating_duration_since(at)>=Duration::from_millis(750));
+            keyframe_requested|=crate::streaming::policy::home_keyframe_due(self.video.waiting_for_keyframe(),stalled,self.video.recent_rtp(now));
         }
         self.request_keyframe(keyframe_requested, now);
         if self.connection_state == RTCPeerConnectionState::Connected {
@@ -305,6 +314,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         }
 
         self.last_keyframe_request = Some(now);
+        if self.home{crate::diagnostics::step("home_recovery","KEYFRAME_REQUEST");}
         self.backend.notify_keyframe_requested(&mut self.peer);
         self.video.request_keyframe(&mut self.peer);
     }

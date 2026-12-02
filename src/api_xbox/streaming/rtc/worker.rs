@@ -24,6 +24,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
 
     fn session_config(&self) -> RtcSessionConfig {
         RtcSessionConfig {
+            home: self.stream.is_home,
             stun_server: STUN_SERVER,
             route_probe: ROUTE_PROBE,
             audio_sample_rate: AUDIO_SAMPLE_RATE as u32,
