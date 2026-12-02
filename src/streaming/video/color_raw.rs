@@ -82,3 +82,12 @@ pub fn run(r:&mut Report,e:&mut sdl2::EventPump,fmt:u32,phy:bool,fps:u64,chart:O
  if chart.is_some(){let data=unsafe{std::slice::from_raw_parts(mem.ptr,len)};snapshot(data,fmt,name,r)?;}
  drop(d);drop(mem);Ok(())
 }
+
+pub(crate) fn with_decoder_memory<T>(r:&mut Report,phy:bool,job:impl FnOnce(&mut Report)->Result<T>)->Result<T>{
+ config::FORMAT.store(0,std::sync::atomic::Ordering::Relaxed);
+ config::MEMORY.store(if phy{2}else{1},std::sync::atomic::Ordering::Relaxed);
+ writeln!(r,"STAGE DECODER_FIRST phycont={phy}")?;flush(r)?;
+ let d=PublicDecoder::new(DecoderConfig{decode_width:1280,decode_height:720,output_width:960,output_height:544})?;
+ writeln!(r,"STAGE DECODER_FIRST_READY")?;flush(r)?;
+ let result=job(r);drop(d);result
+}

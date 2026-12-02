@@ -40,7 +40,7 @@ pub(crate) fn abort(e:&mut sdl2::EventPump)->bool{
 fn screen(c:&mut Canvas<Window>,ctx:&egui::Context,p:&mut SdlEguiPainter,title:&str,detail:&str,progress:f32)->Result<()>{
  let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,544.))),..Default::default()},|ctx|{
  egui::CentralPanel::default().show(ctx,|ui|{
- ui.add_space(55.);ui.heading(egui::RichText::new("GREENVITA / ULTIMATE LATENCY LAB").size(30.).color(egui::Color32::from_rgb(76,220,160)));
+ ui.add_space(55.);ui.heading(egui::RichText::new("GREENVITA / COLOR LAB B420").size(30.).color(egui::Color32::from_rgb(76,220,160)));
  ui.add_space(30.);ui.label(egui::RichText::new(title).size(30.));ui.add_space(20.);ui.label(egui::RichText::new(detail).size(21.));
  ui.add_space(25.);ui.add(egui::ProgressBar::new(progress.clamp(0.,1.)).desired_width(850.).show_percentage());
  ui.add_space(20.);ui.label("Offline test / no Xbox login / keep app in foreground");ui.label(DIR);

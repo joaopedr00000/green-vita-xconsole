@@ -42,8 +42,42 @@ fn sdl_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,fmt:u32,c
  for (i,t) in ts.into_iter().enumerate(){writeln!(r,"STAGE SDL_DESTROY index={i}")?;flush(r)?;unsafe{t.destroy();}}
  config::FORMAT.store(0,Relaxed);mem(r)?;result
 }
-#[derive(Clone,Copy)]enum Case{Raw(u32,bool,u64,Option<u32>),Alloc(u32,usize),Replay(u32,u32,u64)}
-fn label(c:Case)->String{match c{Case::Raw(f,p,fps,chart)=>format!("raw fmt={f} phycont={p} fps={fps} chart={chart:?}"),Case::Alloc(f,n)=>format!("SDL allocate fmt={f} count={n}"),Case::Replay(f,m,fps)=>format!("direct replay fmt={f} matrix={m} fps={fps}")}}
+fn visual_chart(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,fmt:u32,matrix:u32)->Result<()>{
+ retire(c)?;
+ let mut ts=allocate(c,r,fmt,1,matrix)?;
+ let result=(||->Result<()>{
+ let t=&mut ts[0];
+ let patches=[(16u8,128u8,128u8),(235,128,128),(81,90,240),(145,54,34),(41,240,110),(128,128,128)];
+ let w=W as usize;let h=H as usize;
+ writeln!(r,"STAGE CHART_UPLOAD fmt={fmt} matrix={matrix}")?;flush(r)?;
+ if fmt==1{
+   let mut data=vec![128u8;w*h*3/2];
+   for y in 0..h{for x in 0..w{data[y*w+x]=if y<h/2{patches[x*6/w].0}else{16+(219*x/(w-1))as u8};}}
+   for y in 0..h/2{for x in (0..w).step_by(2){let(_,u,v)=if y<h/4{patches[x*6/w]}else{(128,128,128)};let i=w*h+y*w+x;data[i]=u;data[i+1]=v;}}
+   t.update(None,&data,w).map_err(anyhow::Error::msg)?;
+ }else{
+   let colors=[[0u8,0,0],[255,255,255],[255,0,0],[0,255,0],[0,0,255],[128,128,128]];
+   t.with_lock(None,|data,pitch|{for y in 0..h{for x in 0..w{
+     let [red,green,blue]=if y<h/2{colors[x*6/w]}else{let a=(255*x/(w-1))as u8;[a,a,a]};
+     if fmt==2{let i=y*pitch+x*4;data[i..i+4].copy_from_slice(&[red,green,blue,255]);}
+     else{let i=y*pitch+x*2;let v=((blue as u16>>3)<<11)|((green as u16>>2)<<5)|(red as u16>>3);data[i..i+2].copy_from_slice(&v.to_le_bytes());}
+   }}}).map_err(anyhow::Error::msg)?;
+ }
+ writeln!(r,"STAGE CHART_PRESENT")?;flush(r)?;
+ c.clear();c.copy(t,None,None).map_err(anyhow::Error::msg)?;
+ // A broken Vita SDL readback can be all zeros. Log it as inconclusive;
+ // do not use it to claim actual displayed colors.
+ match c.read_pixels(None,PixelFormatEnum::RGB24){Ok(data) if data.len()==w*h*3=>{
+  let zeros=data.iter().all(|&v|v==0);writeln!(r,"READBACK all_zero={zeros} scope=SDL_not_physical")?;
+  for i in 0..6{let at=(h/4*w+(i*2+1)*w/12)*3;writeln!(r,"READBACK_PATCH {i} rgb={:?}",&data[at..at+3])?;}
+ },Ok(data)=>writeln!(r,"READBACK unexpected_bytes={}",data.len())?,Err(err)=>writeln!(r,"READBACK unavailable {err}")?}
+ c.present();flush(r)?;
+ let until=Instant::now()+Duration::from_secs(5);while Instant::now()<until{if abort(e){bail!("user aborted");}std::thread::sleep(Duration::from_millis(50));}
+ Ok(())})();
+ retire(c)?;for t in ts{unsafe{t.destroy();}}result
+}
+#[derive(Clone,Copy)]enum Case{Raw(u32,bool,u64,Option<u32>),Alloc(u32,usize),DecoderFirst(u32,bool),Chart(u32,u32),Replay(u32,u32,u64)}
+fn label(c:Case)->String{match c{Case::Raw(f,p,fps,chart)=>format!("raw fmt={f} phycont={p} fps={fps} chart={chart:?}"),Case::Alloc(f,n)=>format!("SDL allocate fmt={f} count={n}"),Case::DecoderFirst(f,p)=>format!("decoder first fmt={f} phycont={p} count=3"),Case::Chart(f,m)=>format!("display chart fmt={f} matrix={m}"),Case::Replay(f,m,fps)=>format!("direct replay fmt={f} matrix={m} fps={fps}")}}
 pub fn run()->Result<()>{
  std::fs::create_dir_all(OUT)?;
  let mut r=BufWriter::new(OpenOptions::new().create(true).append(true).open(Path::new(OUT).join("b420-report.txt"))?);
@@ -59,6 +93,8 @@ pub fn run()->Result<()>{
  // Baseline first, then raw scratch in both memory regions, charts and timing.
  for fmt in [0,2,1]{for phy in [true,false]{for fps in [60,30]{cases.push(Case::Raw(fmt,phy,fps,None));}for chart in 0..3{cases.push(Case::Raw(fmt,phy,60,Some(chart)));}}}
  for fmt in [0,2,1]{for count in [1,3]{cases.push(Case::Alloc(fmt,count));}}
+ for fmt in [0,2,1]{for phy in [false,true]{cases.push(Case::DecoderFirst(fmt,phy));}}
+ for fmt in [0,2,1]{for matrix in 0..(if fmt==1{3}else{1}){cases.push(Case::Chart(fmt,matrix));}}
  for fmt in [0,2,1]{for matrix in 0..(if fmt==1{3}else{1}){for fps in [60,30]{cases.push(Case::Replay(fmt,matrix,fps));}}}
  let n=cases.len();let(mut passed,mut failed,mut interrupted)=(0,0,0);
  for (i,case) in cases.into_iter().enumerate(){
@@ -68,7 +104,7 @@ pub fn run()->Result<()>{
   screen(&mut c,&ctx,&mut painter,"COLOR LAB B420",&format!("{}/{} — {}\nReport: {OUT}",i+1,n,label(case)),i as f32/n as f32)?;
   if abort(&mut e){break;}
   writeln!(r,"CASE_BEGIN {i} {}",label(case))?;mem(&mut r)?;marker(&start,&label(case))?;
-  let result=match case{Case::Raw(f,p,fps,chart)=>color_raw::run(&mut r,&mut e,f,p,fps,chart,&format!("{OUT}/case-{i:02}")),Case::Alloc(f,count)=>sdl_case(&mut c,&mut e,&mut r,f,count,0,None),Case::Replay(f,m,fps)=>sdl_case(&mut c,&mut e,&mut r,f,3,m,Some(fps))};
+  let result=match case{Case::Raw(f,p,fps,chart)=>color_raw::run(&mut r,&mut e,f,p,fps,chart,&format!("{OUT}/case-{i:02}")),Case::Alloc(f,count)=>sdl_case(&mut c,&mut e,&mut r,f,count,0,None),Case::DecoderFirst(f,phy)=>color_raw::with_decoder_memory(&mut r,phy,|r|sdl_case(&mut c,&mut e,r,f,3,0,None)),Case::Chart(f,m)=>visual_chart(&mut c,&mut e,&mut r,f,m),Case::Replay(f,m,fps)=>sdl_case(&mut c,&mut e,&mut r,f,3,m,Some(fps))};
   config::FORMAT.store(0,Relaxed);config::MEMORY.store(0,Relaxed);
   let status=match result{Ok(())=>{passed+=1;"completed"},Err(ref err) if err.to_string()=="user aborted"=>{writeln!(r,"CASE_ABORTED {i}")?;flush(&mut r)?;interrupted+=1;break;},Err(err)=>{writeln!(r,"CASE_ERROR {i} {err:#}")?;failed+=1;"failed"}};
   writeln!(r,"CASE_END {i} status={status}")?;mem(&mut r)?;marker(&end,status)?;
