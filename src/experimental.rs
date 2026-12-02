@@ -5,8 +5,12 @@ pub(crate) fn audio_gain_percent()->u32{AUDIO_GAIN.load(Ordering::Relaxed)}
 static ACTIVE_TEXTURES:AtomicU32=AtomicU32::new(0);
 pub(crate) fn record_texture(count:usize){ACTIVE_TEXTURES.store(count as u32,Ordering::Relaxed);}
 pub(crate) fn texture_count()->u32{ACTIVE_TEXTURES.load(Ordering::Relaxed)}
-pub(crate) fn texture_format()->&'static str{"BGR565"}
-pub(crate) fn configure(s:&crate::settings::Settings){AUDIO_GAIN.store(s.lab_audio_gain_percent.clamp(100,150),Ordering::Relaxed);}
+static REQUEST_HIGH_COLOR:AtomicU32=AtomicU32::new(1);
+static ACTIVE_COLOR_BYTES:AtomicU32=AtomicU32::new(2);
+pub(crate) fn high_color_requested()->bool{REQUEST_HIGH_COLOR.load(Ordering::Relaxed)!=0}
+pub(crate) fn record_color_bytes(bytes:u32){ACTIVE_COLOR_BYTES.store(bytes,Ordering::Relaxed);}
+pub(crate) fn texture_format()->&'static str{if ACTIVE_COLOR_BYTES.load(Ordering::Relaxed)==4{"RGBA8888"}else{"BGR565"}}
+pub(crate) fn configure(s:&crate::settings::Settings){AUDIO_GAIN.store(s.lab_audio_gain_percent.clamp(100,150),Ordering::Relaxed);REQUEST_HIGH_COLOR.store(s.lab_high_color as u32,Ordering::Relaxed);}
 #[cfg(target_os="vita")]
 fn pin(mask:u32,label:&'static str){let r=unsafe{vitasdk_sys::sceKernelChangeThreadCpuAffinityMask(vitasdk_sys::sceKernelGetThreadId(),mask as i32)};crate::diagnostics::step(label,if r>=0{"OK"}else{"FAILED"});}
 pub(crate) fn pin_render(){#[cfg(target_os="vita")]pin(vitasdk_sys::SCE_KERNEL_CPU_MASK_USER_0,"lab_render_affinity");}
@@ -35,4 +39,4 @@ impl Drop for PerformanceMode{fn drop(&mut self){#[cfg(target_os="vita")]apply(s
 
 pub(crate) fn decoder_name()->&'static str{"Public"}
 
-pub(crate) fn build_id()->&'static str{option_env!("GREEN_VITA_BUILD").unwrap_or("394-local")}
+pub(crate) fn build_id()->&'static str{option_env!("GREEN_VITA_BUILD").unwrap_or("395-local")}

@@ -10,8 +10,7 @@ use vitasdk_sys::*;
 const AVCDEC_NUM_REF_FRAMES: u32 = super::AVCDEC_NUM_REF_FRAMES;
 // AVCDEC and SDL's Vita GXM renderer both support RGB565 natively. At 960x544 this halves the
 // decoder-to-texture traffic from roughly 2 MiB to 1 MiB per frame, which matters at 60 FPS.
-const OUTPUT_BYTES_PER_PIXEL: u32 = 2;
-const OUTPUT_PIXEL_FORMAT: u32 = SCE_AVCDEC_PIXELFORMAT_RGBA565 as u32;
+
 
 struct AvcdecLibrary {
     module_loaded: bool,
@@ -184,12 +183,14 @@ impl PublicDecoder {
                 },
             };
 
+            let bpp=direct_target.bytes_per_pixel;
+            let pixel_format=match bpp{2=>SCE_AVCDEC_PIXELFORMAT_RGBA565 as u32,4=>SCE_AVCDEC_PIXELFORMAT_RGBA8888 as u32,_=>bail!("unsupported native output format")};
             let output_ptr = direct_target.ptr as *mut u8;
-            let output_pitch = direct_target.pitch / OUTPUT_BYTES_PER_PIXEL;
             let output_capacity = direct_target.capacity;
-            if direct_target.pitch % OUTPUT_BYTES_PER_PIXEL != 0 || output_pitch.checked_mul(self.height).and_then(|n|n.checked_mul(OUTPUT_BYTES_PER_PIXEL)).is_none_or(|n|n>output_capacity) {
-                bail!("invalid BGR565 target pitch or capacity");
+            if !crate::streaming::policy::direct_color_layout(self.width,self.height,bpp,direct_target.pitch as usize,output_capacity as usize){
+                bail!("invalid native target pitch or capacity");
             }
+            let output_pitch=direct_target.pitch/bpp;
             if output_pitch < self.width {
                 bail!(
                     "direct video texture pitch {output_pitch} is smaller than {}",
@@ -200,7 +201,7 @@ impl PublicDecoder {
             let mut picture = SceAvcdecPicture {
                 size: size_of::<SceAvcdecPicture>() as u32,
                 frame: SceAvcdecFrame {
-                    pixelType: OUTPUT_PIXEL_FORMAT,
+                    pixelType: pixel_format,
                     framePitch: output_pitch,
                     frameWidth: self.width,
                     frameHeight: self.height,
@@ -241,10 +242,11 @@ impl PublicDecoder {
             if pull && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
+            if bpp==4 && (picture.frame.pixelType!=pixel_format || picture.frame.framePitch!=output_pitch){bail!("unexpected RGBA8888 output layout");}
             let row_bytes = picture
                 .frame
                 .framePitch
-                .checked_mul(OUTPUT_BYTES_PER_PIXEL)
+                .checked_mul(bpp)
                 .ok_or_else(|| {
                     anyhow::anyhow!("video frame pitch overflow: {}", picture.frame.framePitch)
                 })?;

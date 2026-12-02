@@ -113,28 +113,40 @@ impl VitaSurface {
 
         self.detach_direct_video_output();
         let (width, height) = (output.width, output.height);
-        // Three direct BGR565 targets are mandatory; do not silently fall back.
-        let count=3;
-        let mut textures=Vec::with_capacity(count);
-        let mut targets=Vec::with_capacity(count);
-        for _ in 0..count{
-            let Ok(mut texture)=self.canvas.create_texture_streaming(PixelFormatEnum::BGR565,width,height)else{break;};
-            let target=texture.with_lock(None,|pixels,pitch|{
-                let valid=pitch>=width as usize*2 && pitch%2==0 && pixels.len()>=pitch*height as usize;
-                valid.then_some(VideoTextureTarget{ptr:pixels.as_mut_ptr() as usize,pitch:pitch as u32,capacity:pixels.len().min(u32::MAX as usize) as u32})
-            });
-            match target{
-                Ok(Some(t))=>{textures.push(texture);targets.push(t);}
-                _=>{unsafe{texture.destroy();}break;}
+        // Select a single native format for the entire session. Never
+        // convert pixels on the CPU or mix target formats within a stream.
+        let requested=crate::experimental::high_color_requested();
+        let advertised=self.canvas.info().texture_formats.contains(&PixelFormatEnum::ABGR8888);
+        let mut selected=None;
+        for (format,bpp) in [(PixelFormatEnum::ABGR8888,4u32),(PixelFormatEnum::BGR565,2u32)]{
+            if bpp==4&&(!requested||!advertised){continue;}
+            let mut textures=Vec::with_capacity(3);
+            let mut targets=Vec::with_capacity(3);
+            for _ in 0..3{
+                let Ok(mut texture)=self.canvas.create_texture_streaming(format,width,height)else{break;};
+                // SDL ABGR8888 on little-endian Vita stores R,G,B,A bytes.
+                // Reject SDL format substitution rather than assume a native target.
+                if texture.query().format!=format{unsafe{texture.destroy();}break;}
+                texture.set_blend_mode(sdl2::render::BlendMode::None);
+                let target=texture.with_lock(None,|pixels,pitch|{
+                    let valid=crate::streaming::policy::direct_color_layout(width,height,bpp,pitch,pixels.len())&&pixels.as_ptr() as usize%64==0;
+                    valid.then_some(VideoTextureTarget{ptr:pixels.as_mut_ptr() as usize,pitch:pitch as u32,capacity:pixels.len().min(u32::MAX as usize) as u32,bytes_per_pixel:bpp})
+                });
+                match target{
+                    Ok(Some(t))=>{textures.push(texture);targets.push(t);}
+                    _=>{unsafe{texture.destroy();}break;}
+                }
             }
-        }
-        if textures.len()!=count{
-            // These targets were never registered or submitted to the GPU.
+            if textures.len()==3{selected=Some((textures,targets,bpp));break;}
+            // Never registered or submitted to GPU, safe to release partial allocation.
             for texture in textures{unsafe{texture.destroy();}}
-            anyhow::bail!("could not allocate three compatible BGR565 video textures");
+            if bpp==4{crate::diagnostics::step("b395_color","RGBA8888_ALLOCATION_FAILED_FALLBACK");}
         }
+        let Some((textures,targets,bpp))=selected else{anyhow::bail!("could not allocate three native video textures");};
         crate::experimental::record_texture(textures.len());
+        crate::experimental::record_color_bytes(bpp);
         crate::diagnostics::step("lab_texture","TRIPLE");
+        crate::diagnostics::step("b395_color",if bpp==4{"RGBA8888_NATIVE_DIRECT"}else if requested{"BGR565_FALLBACK"}else{"BGR565_CONTROL"});
         output.set_targets(targets);
         self.video_textures = Some(textures);
         self.displayed_video_texture = None;
@@ -173,7 +185,7 @@ impl VitaSurface {
             self.canvas
                 .copy(texture, None, destination)
                 .map_err(anyhow::Error::msg)
-                .context("failed to draw SDL BGR565 video frame")?;
+                .context("failed to draw SDL native video frame")?;
         }
 
         Ok(())

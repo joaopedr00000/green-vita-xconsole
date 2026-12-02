@@ -315,3 +315,24 @@ impl FuIntegrity{
   let mut f=FuIntegrity::default();assert!(!f.observe(&[0x7c,0x45,1]));assert!(!f.observe(&[0x7c,0xc5,1]));assert!(!f.observe(&[0x7c]));assert!(f.observe(&[0x7c,0x85,1]));assert!(!f.observe(&[0x7c,0x41,1]));assert!(!f.observe(&[0x61,1]));assert!(!f.complete());
  }
 }
+
+
+// B395 native target validation; no allocation/copy on the decode path.
+pub fn direct_color_layout(w:u32,h:u32,bpp:u32,pitch:usize,len:usize)->bool{
+ if w==0||h==0||!matches!(bpp,2|4)||pitch>u32::MAX as usize||pitch%bpp as usize!=0{return false;}
+ (w as usize).checked_mul(bpp as usize).is_some_and(|min|pitch>=min)&&pitch.checked_mul(h as usize).is_some_and(|need|need<=len&&need<=u32::MAX as usize)
+}
+#[cfg(test)]mod b395_color_tests{
+ use super::*;
+ #[test]fn native_targets_and_bounds(){
+  assert!(direct_color_layout(960,544,2,1920,1044480));
+  assert!(direct_color_layout(960,544,4,3840,2088960));
+  assert!(direct_color_layout(960,544,4,4096,4096*544));
+  assert!(!direct_color_layout(960,544,4,1920,2088960));
+  assert!(!direct_color_layout(960,544,4,3840,2088959));
+  assert!(!direct_color_layout(960,544,4,3841,2090000));
+  assert!(!direct_color_layout(960,544,3,2880,2000000));
+  assert!(!direct_color_layout(0,544,4,3840,2088960));
+  assert!(!direct_color_layout(u32::MAX,u32::MAX,4,usize::MAX,usize::MAX));
+ }
+}

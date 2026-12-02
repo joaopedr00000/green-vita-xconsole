@@ -32,6 +32,7 @@ pub(crate) struct VideoTextureTarget {
     pub(crate) ptr: usize,
     pub(crate) pitch: u32,
     pub(crate) capacity: u32,
+    pub(crate) bytes_per_pixel:u32,
 }
 
 struct DirectVideoOutputState {
