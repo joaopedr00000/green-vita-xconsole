@@ -90,3 +90,24 @@ packets=packets[2:]
 assert 190<=len(packets)<=205 and all(0<len(p)<=1275 for p in packets)
 (out/"audio.aupack").write_bytes(b"GVOPUS1\0"+struct.pack("<I",len(packets))+b"".join(struct.pack("<I",len(p))+p for p in packets))
 ogg.unlink()
+
+# B420: controlled YUV charts with explicit matrix and range.
+# Top half: six flat patches; bottom half: a smooth luma ramp.
+for name, matrix, full in [("chart601","smpte170m",False),("chart709","bt709",False),("chartfull","bt709",True)]:
+    w,h=1280,720
+    lo,hi=(0,255) if full else (16,235)
+    patches=[(lo,128,128),(hi,128,128),(81,90,240),(145,54,34),(41,240,110),(128,128,128)]
+    y=bytes(patches[min(5,x*6//w)][0] if j<h//2 else lo+(hi-lo)*x//(w-1) for j in range(h) for x in range(w))
+    u=bytes(patches[min(5,x*6//(w//2))][1] if j<h//4 else 128 for j in range(h//2) for x in range(w//2))
+    v=bytes(patches[min(5,x*6//(w//2))][2] if j<h//4 else 128 for j in range(h//2) for x in range(w//2))
+    src=out/f"{name}.yuv";src.write_bytes(y+u+v);raw=out/f"{name}.h264"
+    subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y","-stream_loop","-1","-f","rawvideo","-pixel_format","yuv420p","-video_size",f"{w}x{h}","-framerate","60","-i",str(src),"-frames:v","120","-an","-c:v","libx264","-profile:v","main","-level:v","3.2","-preset","veryfast","-tune","zerolatency","-threads","1","-qp","12","-colorspace",matrix,"-color_primaries",matrix,"-color_trc",matrix,"-color_range","pc" if full else "tv","-x264-params","aud=1:repeat-headers=1:ref=1:bframes=0:keyint=120:min-keyint=1:scenecut=0:slices=1","-f","h264",str(raw)],check=True)
+    subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-xerror","-i",str(raw),"-f","null","-"],check=True)
+    info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(raw)]))["streams"][0]
+    assert info["color_space"]==matrix and info["color_range"]==("pc" if full else "tv"),info
+    data=raw.read_bytes();starts=[m.start() for m in re.finditer(rb"\x00\x00(?:\x00)?\x01\x09",data)]
+    assert len(starts)==120 and starts[0]==0
+    starts.append(len(data));aus=[data[a:b] for a,b in zip(starts,starts[1:])]
+    (out/f"{name}.aupack").write_bytes(b"GVAVC01\0"+struct.pack("<III",w,h,len(aus))+b"".join(struct.pack("<I",len(a))+a for a in aus))
+    print(name,info["color_space"],info["color_range"],flush=True)
+    src.unlink();raw.unlink()

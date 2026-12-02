@@ -53,5 +53,5 @@ mod fs_utils {
 mod ultimate_lab;
 fn main() -> anyhow::Result<()> {
     let _app_util=safe_memory::AppUtil::initialize()?;
-    ultimate_lab::run()
+    ultimate_lab::color_lab::run()
 }

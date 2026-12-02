@@ -1,5 +1,6 @@
 mod decoder;
 pub(crate) mod ultimate_raw;
+pub(crate) mod color_raw;
 mod au_normalize;
 pub(crate) mod timing;
 pub const AVCDEC_NUM_REF_FRAMES:u32=1;

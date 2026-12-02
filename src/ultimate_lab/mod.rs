@@ -4,6 +4,7 @@ pub(crate) mod stats;
 pub(crate) mod config;
 mod impairment;
 mod extended;
+pub(crate) mod color_lab;
 mod workload;
 use anyhow::{Context,Result,bail};
 use sdl2::{event::Event,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
@@ -130,7 +131,8 @@ fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut 
  let mut targets=Vec::new();
  for t in ts.iter_mut(){let target=t.with_lock(None,|pixels,pitch|{
  let yuv=config::nv12();
- if if yuv{pitch!=W as usize||pixels.len()<pitch*H as usize*3/2}else{pitch<W as usize*2||pixels.len()<pitch*H as usize}{return None;}
+ let bpp=if config::rgba8888(){4}else{2};
+ if if yuv{pitch!=W as usize||pixels.len()<pitch*H as usize*3/2}else{pitch<W as usize*bpp||pitch%bpp!=0||pixels.len()<pitch*H as usize}{return None;}
  Some(VideoTextureTarget{ptr:pixels.as_mut_ptr() as usize,pitch:pitch as u32,capacity:pixels.len() as u32})
  }).map_err(anyhow::Error::msg)?.context("invalid BGR565 target")?;targets.push(target);}
  let output=Arc::new(DirectVideoOutput::new(W,H));
@@ -173,7 +175,7 @@ fn replay(c:&mut Canvas<Window>,ts:&mut [Texture],e:&mut sdl2::EventPump,r:&mut 
  let metrics=crate::streaming::video::metrics::snapshot();
  writeln!(r,"CONFIG nv12={} memory={} decoder_core={:#x} affinity_rc={} feed_percent={} texture_count={}",config::nv12(),config::memory(),config::core(),config::AFFINITY_RESULT.load(std::sync::atomic::Ordering::Relaxed) as i32,config::FEED_PERCENT.load(std::sync::atomic::Ordering::Relaxed),ts.len())?;
  writeln!(r,"REPLAY mode={mode} fps={fps} hiccup={hiccup} attempted={next} accepted={sent} rejected={rejected} skipped_until_idr={skipped} presented={presented} verified={verified} errors={err} output_replacements={} scope=offline_B386_AU_to_present_return",metrics.output_replacements)?;
- for (name,s) in [("pipeline",total),("decoder_age",age),("queue",queue),("present_call",call),("interval",gap)]{writeln!(r,"DIST {name} {}",s.summary())?;}flush(r)
+ for (name,s) in [("pipeline",total),("decoder_age",age),("queue",queue),("present_call",call),("interval",gap)]{writeln!(r,"DIST {name} {}",s.summary())?;}flush(r)?;if mode>=60&&(err>0||verified==0){bail!("color replay had errors or no verified frames");}Ok(())
 }
 pub fn run()->Result<()>{
  let (mut r,name)=create_report()?;

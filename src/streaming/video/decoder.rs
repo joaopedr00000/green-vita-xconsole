@@ -86,6 +86,8 @@ pub struct PublicDecoder {
     height: u32,
     last_color_info: Option<[u8; 4]>,
     lab_nv12:bool,
+    lab_rgba8888:bool,
+    pub(super) lab_color_info:Option<[u8;4]>,
 }
 
 impl PublicDecoder {
@@ -152,6 +154,7 @@ impl PublicDecoder {
                 height: config.output_height,
                 last_color_info: None,
                 lab_nv12:crate::ultimate_lab::config::nv12(),
+                lab_rgba8888:crate::ultimate_lab::config::rgba8888(),lab_color_info:None,
             })
         }
     }
@@ -189,10 +192,11 @@ impl PublicDecoder {
 
             let output_ptr = direct_target.ptr as *mut u8;
             let yuv=self.lab_nv12;
-            let output_pitch=if yuv{direct_target.pitch}else{direct_target.pitch/OUTPUT_BYTES_PER_PIXEL};
+            let bpp=if self.lab_rgba8888{4}else{OUTPUT_BYTES_PER_PIXEL};
+            let output_pitch=if yuv{direct_target.pitch}else{direct_target.pitch/bpp};
             let output_capacity=direct_target.capacity;
-            let required=|pitch:u32|pitch.checked_mul(self.height).and_then(|n|n.checked_mul(if yuv{3}else{2})).map(|n|if yuv{n/2}else{n});
-            if (yuv&&(output_pitch!=self.width||self.width%2!=0||self.height%2!=0))||(!yuv&&direct_target.pitch%2!=0)||required(output_pitch).is_none_or(|n|n>output_capacity){bail!("invalid lab target pitch/capacity");}
+            let required=|pitch:u32|pitch.checked_mul(self.height).and_then(|n|n.checked_mul(if yuv{3}else{bpp})).map(|n|if yuv{n/2}else{n});
+            if (yuv&&(output_pitch!=self.width||self.width%2!=0||self.height%2!=0))||(!yuv&&direct_target.pitch%bpp!=0)||required(output_pitch).is_none_or(|n|n>output_capacity){bail!("invalid lab target pitch/capacity");}
             if output_pitch < self.width {
                 bail!(
                     "direct video texture pitch {output_pitch} is smaller than {}",
@@ -203,7 +207,7 @@ impl PublicDecoder {
             let mut picture = SceAvcdecPicture {
                 size: size_of::<SceAvcdecPicture>() as u32,
                 frame: SceAvcdecFrame {
-                    pixelType: if yuv{SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER as u32}else{OUTPUT_PIXEL_FORMAT},
+                    pixelType: if yuv{SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER as u32}else if self.lab_rgba8888{SCE_AVCDEC_PIXELFORMAT_RGBA8888 as u32}else{OUTPUT_PIXEL_FORMAT},
                     framePitch: output_pitch,
                     frameWidth: self.width,
                     frameHeight: self.height,
@@ -244,7 +248,8 @@ impl PublicDecoder {
             if pull && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
-            if yuv&&picture.frame.framePitch!=output_pitch{bail!("unexpected NV12 pitch");}
+            if (yuv||self.lab_rgba8888)&&picture.frame.framePitch!=output_pitch{bail!("unexpected experimental output pitch");}
+            if self.lab_rgba8888&&picture.frame.pixelType!=SCE_AVCDEC_PIXELFORMAT_RGBA8888 as u32{bail!("unexpected RGBA8888 format");}
             let output_len=required(picture.frame.framePitch).ok_or_else(||anyhow::anyhow!("invalid decoded pitch"))?;
             if output_len > output_capacity {
                 bail!(
@@ -254,6 +259,7 @@ impl PublicDecoder {
             }
             let color = [picture.info.colourPrimaries, picture.info.transferCharacteristics,
                 picture.info.matrixCoefficients, picture.info.videoFullRangeFlag];
+            self.lab_color_info=Some(color);
             if self.last_color_info != Some(color) {
                 crate::diagnostics::decoder_color_info(color, 0);
                 self.last_color_info = Some(color);
