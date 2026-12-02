@@ -19,6 +19,7 @@ const INITIAL_VIDEO_GRACE: Duration = Duration::from_millis(500);
 const INITIAL_VIDEO_KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(crate) struct RtcSessionConfig {
+    pub home:bool,
     pub stun_server: &'static str,
     pub route_probe: &'static str,
     pub audio_sample_rate: u32,
@@ -73,7 +74,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     ) -> Result<Self> {
         let transport =
             RtcTransport::bind(&mut peer, config.stun_server, config.route_probe).await?;
-        let video = VideoReceiver::new(config.decoder, direct_output)?;
+        let video = VideoReceiver::new(config.decoder, direct_output, config.home)?;
 
         Ok(Self {
             peer,

@@ -303,3 +303,25 @@ pub(crate) fn recovery_floor_us(period:u64,seq:u64,queued:usize,age:u64)->u64{
  }
  #[test]fn catchup(){assert_eq!(recovery_floor_us(33333,100,2,66666),28333);assert_eq!(recovery_floor_us(33333,100,1,100000),29999);assert_eq!(recovery_floor_us(16667,100,5,100000),15000);assert_eq!(recovery_floor_us(33333,1,5,100000),33333);}
 }
+
+// B416 tested a 60% floor under backlog. Restrict to confirmed slow cadence,
+// after warm-up and away from clean IDR. All other paths retain B386.
+pub(crate) fn beta_recovery_floor_us(period:u64,seq:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
+ let base=recovery_floor_us(period,seq,queued,age);
+ if period==33_333&&seq>=16&&queued>=2&&age>=66_666&&!idr&&raw.is_some_and(|p|(27_000..=40_000).contains(&p)){
+  base.min(period*60/100)
+ }else{base}
+}
+#[cfg(test)]mod b392_recovery_tests{
+ use super::*;
+ #[test]fn only_confirmed_30fps_backlog(){
+  assert_eq!(beta_recovery_floor_us(33_333,100,2,66_666,Some(33_333),false),19_999);
+  for period in [16_667,33_333]{for seq in [1,15,16,100]{for queued in [0,1,2,5]{for age in [0,66_665,66_666,150_000]{
+   for raw in [None,Some(16_667),Some(33_333),Some(50_000)]{for idr in [false,true]{
+    let active=period==33_333&&seq>=16&&queued>=2&&age>=66_666&&raw==Some(33_333)&&!idr;
+    let expected=if active{19_999}else{recovery_floor_us(period,seq,queued,age)};
+    assert_eq!(beta_recovery_floor_us(period,seq,queued,age,raw,idr),expected);
+   }}
+  }}}}
+ }
+}

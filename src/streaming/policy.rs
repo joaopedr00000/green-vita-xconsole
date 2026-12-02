@@ -218,3 +218,28 @@ pub fn rtt_nack_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,recovering:bool)->u
  match rtt{Some(1..=60_000)=>base.min((4+jitter.div_ceil(1000)).clamp(4,8)),_=>base}
 }
 #[cfg(test)]mod b412_tests{use super::*;#[test]fn fresh_rtt_and_jitter_only(){assert_eq!(rtt_nack_grace_ms(12,1000,Some(24000),false),5);assert_eq!(rtt_nack_grace_ms(12,5000,Some(24000),false),12);assert_eq!(rtt_nack_grace_ms(12,0,None,false),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(24000),true),12);assert_eq!(rtt_nack_grace_ms(12,0,Some(100000),false),12);}}
+
+// B392 / B416: extend only Remote Play's incomplete-frame window under
+// pressure. A healthy link retains the original profile; Quality may already
+// request more than 32ms, so do not silently narrow that existing policy.
+// The modeled 20ms retransmit was NOT a measurement of real RTCP RTT.
+pub fn home_reorder_grace_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,recent:bool)->u64{
+ if !missing&&!recent&&jitter<5_000{return base;}
+ let mut extra=24u64;
+ if jitter>=10_000{extra=32;}
+ if missing{if let Some(r)=rtt.filter(|v|*v>0){extra=extra.max((r.div_ceil(1000).saturating_add(8)).clamp(24,32));}}
+ base.max(extra)
+}
+#[cfg(test)]mod b392_home_tests{
+ use super::*;
+ #[test]fn pressure_only_and_existing_profile(){
+  assert_eq!(home_reorder_grace_ms(8,0,Some(100_000),false,false),8);
+  assert_eq!(home_reorder_grace_ms(16,5_000,None,false,false),24);
+  assert_eq!(home_reorder_grace_ms(16,0,None,true,false),24);
+  assert_eq!(home_reorder_grace_ms(16,0,Some(20_000),true,false),28);
+  assert_eq!(home_reorder_grace_ms(16,0,Some(90_000),true,false),32);
+  assert_eq!(home_reorder_grace_ms(8,0,None,false,true),24);
+  assert_eq!(home_reorder_grace_ms(16,10_000,None,false,false),32);
+  assert_eq!(home_reorder_grace_ms(48,20_000,Some(100_000),true,true),48);
+ }
+}

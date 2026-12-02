@@ -199,9 +199,9 @@ impl ApiClient {
         let path = format!("/v5/sessions/{}/play", kind.as_path());
 
         if kind == StreamKind::Home {
-            return self
-                .start_stream_with_credentials(self.config.home.clone(), &path, &body, false)
-                .await;
+            let mut stream=self.start_stream_with_credentials(self.config.home.clone(), &path, &body, false).await?;
+            stream.is_home=true;
+            return Ok(stream);
         }
 
         if allow_console {
