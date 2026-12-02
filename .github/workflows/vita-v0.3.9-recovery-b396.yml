@@ -1,0 +1,77 @@
+name: GreenVita 0.3.9 Beta 5 - B394 renderer recovery
+on:
+  push:
+    branches: [vita-v0.3.9-recovery-b396]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: greenvita-039-recovery-b396
+  cancel-in-progress: false
+jobs:
+  signaling-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc --edition=2024 --test src/api_xbox/region.rs -o /tmp/region-tests && /tmp/region-tests
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/signaling-tests/Cargo.toml
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml
+  build:
+    needs: signaling-tests
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: modern
+      - name: Verify B394 source restoration
+        working-directory: modern
+        run: |
+          git fetch --no-tags --depth=1 origin 74957582e78b9ed59ff670e35cd50a4cc9afc936
+          test "$(git diff --name-only 74957582e78b9ed59ff670e35cd50a4cc9afc936 HEAD -- src)" = "src/experimental.rs"
+          git show 74957582e78b9ed59ff670e35cd50a4cc9afc936:src/experimental.rs | sed 's/394-local/396-local/' > /tmp/b396-expected-experimental.rs
+          cmp /tmp/b396-expected-experimental.rs src/experimental.rs
+      - name: Test modern Annex-B normalization and cadence
+        working-directory: modern
+        run: |
+          rustc --edition=2024 --test src/streaming/video/au_normalize.rs -o /tmp/au-normalize-tests && /tmp/au-normalize-tests
+          rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/stream-timing-tests && /tmp/stream-timing-tests
+          rustc --edition=2024 --test src/streaming/policy.rs -o /tmp/policy-tests && /tmp/policy-tests
+          rustc --edition=2024 --test src/diagnostics/archive.rs -o /tmp/archive-tests && /tmp/archive-tests
+          rustc --edition=2024 --test src/storage_migration.rs -o /tmp/migration-tests && /tmp/migration-tests
+          rustc --edition=2024 --test src/streaming/benchmark.rs -o /tmp/benchmark-tests && /tmp/benchmark-tests
+          if grep -R -nE 'ux0:/?data/(xcloud-rust|gv-original)' src --include='*.rs' --exclude=storage_migration.rs --exclude=bitrate.rs; then exit 1; fi
+          if grep -nE 'ux0:/?data/(xcloud-rust|gv-original)' src/api/streaming/rtc/bitrate.rs | grep -v 'fn hint_path(profile:StreamProfile)'; then exit 1; fi
+          if grep -R -nE 'crate::legacy|SettingsRow::Legacy|Command::Legacy|legacy_confirm|legacy_yes|legacy_status' src --include='*.rs'; then exit 1; fi
+      - name: Build Modern-only VPK
+        working-directory: modern
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "396"
+          GV_STREAM_ENGINE: modern
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          test "$GREEN_VITA_BUILD" = "396"
+          test ! -e static/legacy.self
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              assert b"GREENVITA\0" in z.read("sce_sys/param.sfo")
+              assert not any(n.lower().endswith("legacy.self") for n in z.namelist())
+              assert len(z.read("eboot.bin"))>100000
+          Path("../green-vita.vpk").write_bytes(p.read_bytes())
+          PY
+      - name: Upload verified VPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-0.3.9-Beta5-B396-TEST-ONLY
+          path: green-vita.vpk
+          if-no-files-found: error

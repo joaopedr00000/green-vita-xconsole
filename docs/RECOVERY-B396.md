@@ -1,0 +1,5 @@
+# B396 — 0.3.9-beta.5 — startup recovery
+Test-only build based directly on hardware-tested B394 (74957582e78b9ed59ff670e35cd50a4cc9afc936), NOT B395.
+Two B395 hardware sessions ended at RGBA8888_ALLOCATION_FAILED_FALLBACK, before TRIPLE or first decoded picture. Exact native fault not symbolized. Both dumps are gzip ELF cores. Do not infer exact allocation failure cause.
+Restore B394's BGR565 texture creation, output ABI, decoder pixel format and pitch checks, settings and renderer unchanged. Remove all high-color probes, fallback attempts, extra pointer alignment and blend changes introduced in B395. B395's extra JSON setting is ignored by B394's serde settings; no user data deletion or migration. B394 network integrity and B393 home-only optimizations unchanged. No high color/dither improvement in this recovery build.
+No release or automatic update publication. CI asserts byte identity of all src files except the build label in experimental.rs relative to B394, then runs existing tests and packages verified VPK. Physical verification needed.
