@@ -1,0 +1,71 @@
+name: Publish hardware-tested B394 public beta
+on:
+  push:
+    branches: [publish-b394-public-beta]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: publish-b394-public-beta
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify original successful build and archive digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/46977075170 > original-run.json
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/15656174890 > original-artifact.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('original-run.json'))
+          a=json.load(open('original-artifact.json'))
+          assert r['head_sha']=='74957582e78b9ed59ff670e35cd50a4cc9afc936' and r['status']=='completed' and r['conclusion']=='success'
+          assert a['id']==15656174890 and not a['expired'] and a['workflow_run']['head_sha']==r['head_sha']
+          assert a['digest']=='sha256:b791aa5bba30efc7961a795194e5a162d8bd660c23cb705533866694b3b68005'
+          PY
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/15656174890/zip > original.zip
+          echo 'b791aa5bba30efc7961a795194e5a162d8bd660c23cb705533866694b3b68005  original.zip' | sha256sum -c -
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('original.zip') as z:
+              assert z.testzip() is None
+              assert z.namelist()==['green-vita.vpk']
+              p=Path('release/green-vita.vpk')
+              p.parent.mkdir(exist_ok=True)
+              p.write_bytes(z.read('green-vita.vpk'))
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert b'GREENVITA\0' in z.read('sce_sys/param.sfo')
+              assert len(z.read('eboot.bin'))>100000
+              assert not any(n.lower().endswith('legacy.self') for n in z.namelist())
+          PY
+      - name: Package and validate direct update
+        run: |
+          set -euo pipefail
+          grep -q '^version = "0.3.9-beta.3"$' Cargo.toml
+          python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.9-beta.3 release/green-vita-update-v2.bin
+          cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update-v2.bin v0.3.9-beta.3
+          cd release
+          sha256sum green-vita.vpk > green-vita.vpk.sha256
+          sha256sum green-vita-update-v2.bin > green-vita-update-v2.bin.sha256
+      - name: Publish public prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.3.9-beta.3 >/dev/null 2>&1; then echo 'Release already exists; refusing overwrite.'; exit 1; fi
+          gh release create v0.3.9-beta.3 release/green-vita.vpk release/green-vita.vpk.sha256 release/green-vita-update-v2.bin release/green-vita-update-v2.bin.sha256 --target '74957582e78b9ed59ff670e35cd50a4cc9afc936' --title 'GreenVita v0.3.9 Beta 3 (B394) - Stream Integrity' --notes-file docs/releases/v0.3.9-beta.3.md --prerelease --latest=false
+          gh release view v0.3.9-beta.3 --json url,isDraft,isPrerelease,assets > release-info.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('release-info.json'))
+          assert not r['isDraft'] and r['isPrerelease']
+          assert {a['name'] for a in r['assets']} == {'green-vita.vpk','green-vita.vpk.sha256','green-vita-update-v2.bin','green-vita-update-v2.bin.sha256'}
+          print(r['url'])
+          PY
