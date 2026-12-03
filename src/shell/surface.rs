@@ -2,6 +2,7 @@ use crate::app::StreamingSession;
 use crate::shell::egui_painter::SdlEguiPainter;
 use crate::streaming::video::{DirectVideoOutput, VideoTextureTarget};
 use anyhow::{Context, Result};
+use crate::settings::VideoQuality;
 use sdl2::pixels::PixelFormatEnum;
 use sdl2::render::{Canvas, Texture};
 use sdl2::video::Window;
@@ -113,26 +114,22 @@ impl VitaSurface {
 
         self.detach_direct_video_output();
         let (width, height) = (output.width, output.height);
-        // Three direct BGR565 targets are mandatory; do not silently fall back.
-        let count=3;
-        let mut textures=Vec::with_capacity(count);
-        let mut targets=Vec::with_capacity(count);
-        for _ in 0..count{
-            let Ok(mut texture)=self.canvas.create_texture_streaming(PixelFormatEnum::BGR565,width,height)else{break;};
-            let target=texture.with_lock(None,|pixels,pitch|{
-                let valid=pitch>=width as usize*2 && pitch%2==0 && pixels.len()>=pitch*height as usize;
-                valid.then_some(VideoTextureTarget{ptr:pixels.as_mut_ptr() as usize,pitch:pitch as u32,capacity:pixels.len().min(u32::MAX as usize) as u32})
-            });
-            match target{
-                Ok(Some(t))=>{textures.push(texture);targets.push(t);}
-                _=>{unsafe{texture.destroy();}break;}
+        // Exactly three textures, preserving the B394 hand-off protocol.
+        // The decoder consumes the format stored on each validated target, not a global toggle.
+        let requested=crate::settings::requested_video_quality();
+        let (textures,targets,effective)=match self.allocate_video_textures(requested,width,height){
+            Ok((textures,targets))=>(textures,targets,requested),
+            Err(error) if requested!=VideoQuality::Stable=>{
+                eprintln!("Video format {} allocation failed: {error:#}; falling back to BGR565",requested.name());
+                crate::diagnostics::step("video_quality","FALLBACK_BGR565");
+                let (textures,targets)=self.allocate_video_textures(VideoQuality::Stable,width,height)?;
+                (textures,targets,VideoQuality::Stable)
             }
-        }
-        if textures.len()!=count{
-            // These targets were never registered or submitted to the GPU.
-            for texture in textures{unsafe{texture.destroy();}}
-            anyhow::bail!("could not allocate three compatible BGR565 video textures");
-        }
+            Err(error)=>return Err(error),
+        };
+        crate::settings::record_video_quality(effective);
+        crate::diagnostics::step("video_quality",effective.name());
+        eprintln!("Video quality requested={} effective={}",requested.name(),effective.name());
         crate::experimental::record_texture(textures.len());
         crate::diagnostics::step("lab_texture","TRIPLE");
         output.set_targets(targets);
@@ -142,6 +139,37 @@ impl VitaSurface {
         self.video_width = width;
         self.video_height = height;
         Ok(())
+    }
+
+    fn allocate_video_textures(&mut self,quality:VideoQuality,width:u32,height:u32)->Result<(Vec<Texture>,Vec<VideoTextureTarget>)>{
+        let format=match quality{VideoQuality::Stable=>PixelFormatEnum::BGR565,VideoQuality::LowLatency=>PixelFormatEnum::NV12,VideoQuality::HighFidelity=>PixelFormatEnum::ABGR8888};
+        if quality!=VideoQuality::Stable && !self.canvas.info().texture_formats.contains(&format){anyhow::bail!("renderer does not advertise {format:?}");}
+        // B420's BT.709 limited path, not the JPEG/full-range approximation.
+        // Actual source color metadata remains in the decoder diagnostics.
+        if quality==VideoQuality::LowLatency{unsafe{sdl2::sys::SDL_SetYUVConversionMode(sdl2::sys::SDL_YUV_CONVERSION_MODE::SDL_YUV_CONVERSION_BT709);}}
+        let mut textures=Vec::with_capacity(3);
+        let mut targets=Vec::with_capacity(3);
+        for _ in 0..3{
+            let Ok(mut texture)=self.canvas.create_texture_streaming(format,width,height)else{break;};
+            if quality==VideoQuality::LowLatency{
+                let luma=(width*height) as usize;
+                let mut neutral=vec![128u8;luma*3/2];neutral[..luma].fill(16);
+                if texture.update(None,&neutral,width as usize).is_err(){unsafe{texture.destroy();}break;}
+            }
+            let target=texture.with_lock(None,|pixels,pitch|{
+                let pitch=u32::try_from(pitch).ok()?;
+                let capacity=u32::try_from(pixels.len()).ok()?;
+                let required=quality.required_bytes(pitch,width,height)?;
+                (required<=capacity).then_some(VideoTextureTarget{ptr:pixels.as_mut_ptr() as usize,pitch,capacity,quality})
+            });
+            match target{Ok(Some(t))=>{textures.push(texture);targets.push(t);},_=>{unsafe{texture.destroy();}break;}}
+        }
+        if textures.len()!=3{
+            // Never registered with decoder or submitted to GPU.
+            for texture in textures{unsafe{texture.destroy();}}
+            anyhow::bail!("could not allocate three compatible {} textures",quality.name());
+        }
+        Ok((textures,targets))
     }
 
     fn detach_direct_video_output(&mut self) {
@@ -173,7 +201,7 @@ impl VitaSurface {
             self.canvas
                 .copy(texture, None, destination)
                 .map_err(anyhow::Error::msg)
-                .context("failed to draw SDL BGR565 video frame")?;
+                .context("failed to draw SDL video frame")?;
         }
 
         Ok(())

@@ -31,6 +31,40 @@ impl StreamProfile {
         }
     }
 }
+/// Local renderer only: independent of stream bitrate and cadence.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VideoQuality {
+    Stable = 0,
+    #[default]
+    LowLatency = 1,
+    HighFidelity = 2,
+}
+impl VideoQuality {
+    pub const ALL: [Self;3] = [Self::Stable, Self::LowLatency, Self::HighFidelity];
+    pub const fn name(self) -> &'static str {
+        match self { Self::Stable=>"BGR565", Self::LowLatency=>"NV12", Self::HighFidelity=>"RGBA8888" }
+    }
+    pub const fn bytes_per_pitch_pixel(self) -> u32 {
+        match self { Self::Stable=>2, Self::LowLatency=>1, Self::HighFidelity=>4 }
+    }
+    pub fn required_bytes(self, pitch_bytes:u32, width:u32, height:u32) -> Option<u32> {
+        let bpp=self.bytes_per_pitch_pixel();
+        if pitch_bytes%bpp!=0 || pitch_bytes/bpp<width { return None; }
+        let luma=pitch_bytes.checked_mul(height)?;
+        if self==Self::LowLatency {
+            if pitch_bytes!=width || width%2!=0 || height%2!=0 {return None;}
+            luma.checked_add(luma/2)
+        } else { Some(luma) }
+    }
+}
+static REQUESTED_VIDEO_QUALITY:AtomicU8=AtomicU8::new(1);
+// 255 means no renderer has reported an effective format yet.
+static EFFECTIVE_VIDEO_QUALITY:AtomicU8=AtomicU8::new(255);
+pub(crate) fn set_video_quality(v:VideoQuality){REQUESTED_VIDEO_QUALITY.store(v as u8,Ordering::Release);EFFECTIVE_VIDEO_QUALITY.store(255,Ordering::Release);}
+pub(crate) fn requested_video_quality()->VideoQuality{match REQUESTED_VIDEO_QUALITY.load(Ordering::Acquire){0=>VideoQuality::Stable,2=>VideoQuality::HighFidelity,_=>VideoQuality::LowLatency}}
+pub(crate) fn record_video_quality(v:VideoQuality){EFFECTIVE_VIDEO_QUALITY.store(v as u8,Ordering::Release);}
+pub(crate) fn video_quality_fallback()->bool{EFFECTIVE_VIDEO_QUALITY.load(Ordering::Acquire)==0 && requested_video_quality()!=VideoQuality::Stable}
 static ACTIVE_STREAM_PROFILE: AtomicU8 = AtomicU8::new(2);
 // Hardware-tested Extreme policy is universal, independent of saved settings.
 pub(crate) const fn latency_mode()->u8{crate::streaming::policy::UNIVERSAL_LATENCY_MODE}
@@ -151,6 +185,7 @@ pub struct Settings {
     pub hud_page:u8,
     pub hud_opacity:u8,
     pub stream_profile: StreamProfile,
+    pub video_quality: VideoQuality,
     /// Only a host returned in the signed-in account's regional allowlist is accepted.
     pub preferred_cloud_region: Option<String>,
     pub update_beta:bool,
@@ -192,6 +227,7 @@ impl Default for Settings {
             show_stream_debug_info: false,
             hud_page:0,hud_opacity:85,
             stream_profile: StreamProfile::Quality,
+            video_quality: VideoQuality::default(),
             preferred_cloud_region: None,
             update_beta:false,update_automatic:false,
             game_profiles: HashMap::new(),

@@ -5,7 +5,7 @@ use crate::app::ui::theme::Theme;
 use crate::app::ui::widgets::smooth_scroll_area;
 use crate::i18n::{I18n, arg_string};
 use crate::{App, AppCommand, AppState, Locale};
-use crate::settings::StreamProfile;
+use crate::settings::{StreamProfile, VideoQuality};
 use anyhow::Result;
 use fluent_bundle::FluentArgs;
 
@@ -21,6 +21,7 @@ pub enum Command {
     CycleHudPage,
     CycleHudOpacity,
     SetStreamProfile(StreamProfile),
+    SetVideoQuality(VideoQuality),
     SetCloudRegion(Option<String>),
     CycleNativeDeadzone,
     ToggleLab(u8),
@@ -43,6 +44,7 @@ enum SettingsRow {
     HudPage,
     HudOpacity,
     StreamingProfile(StreamProfile),
+    VideoQuality(VideoQuality),
     CloudRegion,
     NativeDeadzone,
     Lab(u8),
@@ -96,6 +98,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
         rows.push(SettingsRow::CloudRegion);
     }
     rows.push(SettingsRow::StreamingProfile(app.settings.stream_profile));
+    rows.extend(VideoQuality::ALL.into_iter().map(SettingsRow::VideoQuality));
     rows.push(SettingsRow::StreamDebug(
         app.settings.show_stream_debug_info,
     ));
@@ -109,7 +112,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     rows.push(SettingsRow::Back);
     rows.into_iter().filter(|row|matches!(row,SettingsRow::Back)||row_category(row)==app.settings_category).collect()
 }
-fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::UpdateChannel|SettingsRow::UpdateAuto|SettingsRow::CheckUpdate|SettingsRow::DownloadUpdate=>5,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
+fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)|SettingsRow::VideoQuality(_)=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::UpdateChannel|SettingsRow::UpdateAuto|SettingsRow::CheckUpdate|SettingsRow::DownloadUpdate=>5,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
 
 /// Editable settings, persisted immediately on each change. Every interactive row is a
 /// `SelectableLabel` (`focus_row`) addressed by one flat index, so
@@ -168,6 +171,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     ui.small(if pt{"Instalação fora do jogo. Não desligue durante o reinício."}else{"Installs outside gameplay. Do not power off during restart."});
                 }
                 if app.settings_category==7{ui.label(format!("GreenVita {}",env!("CARGO_PKG_VERSION")));ui.small("Day-OS/green-vita · joaopedr00000/green-vita-xconsole");}
+                if app.settings_category==1{ui.small(if pt{"Qualidade de imagem: vale ao iniciar a próxima transmissão. NV12 é o padrão experimental; não altera a taxa de quadros."}else{"Image quality: applies on the next stream. NV12 is the experimental default; does not change frame rate."});if crate::settings::video_quality_fallback(){ui.colored_label(egui::Color32::YELLOW,if pt{"Última alocação: retorno automático ao BGR565."}else{"Last allocation: automatic fallback to BGR565."});}}
                 for (index,row) in settings_rows(app).iter().enumerate(){
                     let label=row_label(app,&i18n,row,pt);
                     let active=*selected==index;
@@ -175,6 +179,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     let response=ui.add_sized(egui::vec2(ui.available_width(),34.0),button);
                     if active&&changed{response.scroll_to_me(Some(egui::Align::Center));}
                     if response.clicked(){commands.push(Command::SelectRow(index).into());}
+                    if let SettingsRow::VideoQuality(v)=row{ui.small(video_quality_description(*v,pt));}
                 }
                 if app.settings_category==0{ui.small(host_text(&i18n,"settings-cloud-host",&app.service.api.config.cloud.host));ui.small(host_text(&i18n,"settings-home-host",&app.service.api.config.home.host));}
                 if app.settings_category==6{ui.small(i18n.text("settings-wifi-turbo-hint"));}
@@ -193,6 +198,7 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::GameFrontTouchStickClicks{enabled,..}=>format!("{}: {}",i18n.text("settings-front-touch-stick-clicks"),state(*enabled)),
         SettingsRow::CloudRegion=>{let host=app.settings.preferred_cloud_region.as_deref();let name=host.and_then(|h|app.service.api.config.cloud.regions.iter().find(|r|r.host==h)).map(|r|r.name.as_str()).unwrap_or("Auto");format!("{}: {name} ›",i18n.text("settings-cloud-region"))},
         SettingsRow::StreamingProfile(p)=>format!("{}: {} ›",i18n.text("settings-stream-profile"),i18n.text(match p{StreamProfile::LowLatency=>"settings-profile-low",StreamProfile::Balanced=>"settings-profile-balanced",StreamProfile::Quality=>"settings-profile-quality"})),
+        SettingsRow::VideoQuality(v)=>format!("{} {}",if *v==app.settings.video_quality{"✓"}else{""},match (*v,pt){(VideoQuality::Stable,true)=>"Estável (BGR565)",(VideoQuality::LowLatency,true)=>"Qualidade com baixa latência (NV12)",(VideoQuality::HighFidelity,true)=>"Alta Fidelidade (RGBA8888)",(VideoQuality::Stable,false)=>"Stable (BGR565)",(VideoQuality::LowLatency,false)=>"Quality with low latency (NV12)",(VideoQuality::HighFidelity,false)=>"High Fidelity (RGBA8888)"}),
         SettingsRow::StreamDebug(v)=>format!("{}: {}",i18n.text("settings-stream-debug-info"),state(*v)),
         SettingsRow::HudPage=>{let pages=if pt{["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};format!("{}: {} ›",if pt{"Painel"}else{"Panel"},pages[app.settings.hud_page.min(5) as usize])},
         SettingsRow::HudOpacity=>format!("{}: {}% ›",if pt{"Opacidade"}else{"Opacity"},app.settings.hud_opacity),
@@ -208,6 +214,14 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::Back=>i18n.text("action-back"),
     }
 }
+fn video_quality_description(v:VideoQuality,pt:bool)->&'static str{match(v,pt){
+ (VideoQuality::Stable,true)=>"Formato comprovado: prioriza estabilidade; pode reduzir a precisão de cores e degradês.",
+ (VideoQuality::LowLatency,true)=>"Padrão experimental: menor memória de textura, baixa latência e vídeo YUV direto. Cores ainda em validação.",
+ (VideoQuality::HighFidelity,true)=>"Maior precisão de cores e degradês; usa mais memória e pode aumentar a latência.",
+ (VideoQuality::Stable,false)=>"Proven format: prioritizes stability; colors and gradients may lose precision.",
+ (VideoQuality::LowLatency,false)=>"Experimental default: lower texture memory, low latency and direct YUV video. Colors still under validation.",
+ (VideoQuality::HighFidelity,false)=>"Higher color precision and smoother gradients; uses more memory and may increase latency."
+}}
 fn host_text(i18n:&I18n,id:&'static str,host:&str)->String{let mut args=FluentArgs::new();args.set("host",arg_string(host));i18n.text_with(id,args)}
 
 impl App {
@@ -288,6 +302,7 @@ impl App {
                 };
                 return self.handle_settings_command(Command::SetStreamProfile(next));
             }
+            SettingsRow::VideoQuality(v)=>return self.handle_settings_command(Command::SetVideoQuality(*v)),
             SettingsRow::StreamDebug(enabled) => {
                 return self.handle_settings_command(Command::SetShowStreamDebugInfo(!enabled));
             }
@@ -395,6 +410,7 @@ impl App {
                     self.service.refresh_xcloud_catalog_backend();
                 }
             }
+            Command::SetVideoQuality(v)=>{self.settings.video_quality=v;crate::settings::set_video_quality(v);self.settings.save();}
             Command::SetStreamProfile(profile) => {
                 self.settings.stream_profile = profile;
                 crate::settings::set_active_stream_profile(profile);

@@ -185,11 +185,20 @@ impl PublicDecoder {
             };
 
             let output_ptr = direct_target.ptr as *mut u8;
-            let output_pitch = direct_target.pitch / OUTPUT_BYTES_PER_PIXEL;
-            let output_capacity = direct_target.capacity;
-            if direct_target.pitch % OUTPUT_BYTES_PER_PIXEL != 0 || output_pitch.checked_mul(self.height).and_then(|n|n.checked_mul(OUTPUT_BYTES_PER_PIXEL)).is_none_or(|n|n>output_capacity) {
-                bail!("invalid BGR565 target pitch or capacity");
+            let quality=direct_target.quality;
+            let yuv=quality==crate::settings::VideoQuality::LowLatency;
+            let bpp=quality.bytes_per_pitch_pixel();
+            let output_pitch=direct_target.pitch/bpp;
+            let output_capacity=direct_target.capacity;
+            let required=|pitch:u32|pitch.checked_mul(bpp).and_then(|bytes|quality.required_bytes(bytes,self.width,self.height));
+            if quality.required_bytes(direct_target.pitch,self.width,self.height).is_none_or(|n|n>output_capacity){
+                bail!("invalid {} video target pitch or capacity",quality.name());
             }
+            let pixel_type=match quality{
+                crate::settings::VideoQuality::Stable=>OUTPUT_PIXEL_FORMAT,
+                crate::settings::VideoQuality::LowLatency=>SCE_AVCDEC_PIXELFORMAT_YUV420_PACKED_RASTER as u32,
+                crate::settings::VideoQuality::HighFidelity=>SCE_AVCDEC_PIXELFORMAT_RGBA8888 as u32,
+            };
             if output_pitch < self.width {
                 bail!(
                     "direct video texture pitch {output_pitch} is smaller than {}",
@@ -200,7 +209,7 @@ impl PublicDecoder {
             let mut picture = SceAvcdecPicture {
                 size: size_of::<SceAvcdecPicture>() as u32,
                 frame: SceAvcdecFrame {
-                    pixelType: OUTPUT_PIXEL_FORMAT,
+                    pixelType: pixel_type,
                     framePitch: output_pitch,
                     frameWidth: self.width,
                     frameHeight: self.height,
@@ -217,7 +226,7 @@ impl PublicDecoder {
                             reserved: [0; 14],
                         },
                     },
-                    pPicture: [output_ptr.cast(), std::ptr::null_mut()],
+                    pPicture: [output_ptr.cast(), if yuv{output_ptr.add((direct_target.pitch*self.height) as usize).cast()}else{std::ptr::null_mut()}],
                 },
                 info: std::mem::zeroed(),
             };
@@ -241,16 +250,8 @@ impl PublicDecoder {
             if pull && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
-            let row_bytes = picture
-                .frame
-                .framePitch
-                .checked_mul(OUTPUT_BYTES_PER_PIXEL)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("video frame pitch overflow: {}", picture.frame.framePitch)
-                })?;
-            let output_len = row_bytes.checked_mul(self.height).ok_or_else(|| {
-                anyhow::anyhow!("video output size overflow: {row_bytes} * {}", self.height)
-            })?;
+            if quality!=crate::settings::VideoQuality::Stable && (picture.frame.framePitch!=output_pitch || picture.frame.pixelType!=pixel_type){bail!("unexpected {} video output layout",quality.name());}
+            let output_len=required(picture.frame.framePitch).ok_or_else(||anyhow::anyhow!("invalid decoded pitch"))?;
             if output_len > output_capacity {
                 bail!(
                     "sceAvcdecDecode produced pitch requiring {output_len} bytes, but output buffer has {} bytes",

@@ -52,6 +52,7 @@ impl App {
     pub fn new() -> Result<Self> {
         let settings = Settings::load();
         crate::settings::set_active_stream_profile(settings.stream_profile);
+        crate::settings::set_video_quality(settings.video_quality);
         let service = Service::new(settings.locale.as_str());
         let updater=crate::updates::Updater::new();
         updater.check(settings.update_beta);
