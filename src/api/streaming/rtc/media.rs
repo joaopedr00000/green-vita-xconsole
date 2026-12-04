@@ -374,7 +374,7 @@ impl VideoReceiver {
         }
         let elapsed = now.duration_since(self.last_stats_report).as_secs_f64();
         self.last_stats_report = now;
-        if self.home{crate::diagnostics::step("home_b422_damage",&format!("network_assemblies={} queue_rejections={}",self.home_network_damage,self.home_queue_rejected));crate::diagnostics::home_reorder_window(self.home_grace_ms,self.home_grace_changes,self.home_extended_packets,self.missing_video_packets.len(),self.jitter_us,self.rtt_us);self.home_grace_changes=0;self.home_extended_packets=0;}
+        if self.home{crate::diagnostics::home_damage_window(self.home_network_damage,self.home_queue_rejected);crate::diagnostics::home_reorder_window(self.home_grace_ms,self.home_grace_changes,self.home_extended_packets,self.missing_video_packets.len(),self.jitter_us,self.rtt_us);self.home_grace_changes=0;self.home_extended_packets=0;}
         if !self.home{crate::diagnostics::integrity_window(self.integrity_fast_nacks,self.integrity_fast_packets,self.integrity_texture_resyncs);self.integrity_fast_nacks=0;self.integrity_fast_packets=0;self.integrity_texture_resyncs=0;}
         let rx_mbps = (self.stats.rx_payload_bytes as f64) * 8.0
             / elapsed / 1_000_000.0;

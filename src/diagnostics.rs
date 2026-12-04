@@ -250,3 +250,5 @@ pub(crate) fn home_catchup_window(period:u64,count:u64,saved:u64){write_record("
 pub(crate) fn home_bitrate_change(before:u32,after:u32,damage:u64,pressure:bool){write_record("b393_home_bitrate",&format!("before_bps={before} after_bps={after} damaged_frames={damage} pressure={pressure} scope=remb_request"));}
 
 pub(crate) fn integrity_window(fast_reports:u64,fast_report_packets:u64,texture_resyncs:u64){write_record("b394_integrity_window",&format!("expedited_nack_reports={fast_reports} packets_in_expedited_reports={fast_report_packets} texture_resyncs={texture_resyncs}"));}
+
+pub(crate) fn home_damage_window(network:u64,queue:u64){write_record("home_b422_damage",&format!("network_assemblies={network} queue_rejections={queue} scope=session_cumulative"));}
