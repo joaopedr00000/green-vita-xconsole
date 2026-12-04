@@ -26,6 +26,9 @@ const HIGH_FPS_DAMAGE_LIMIT: u8 = 3;
 #[derive(Default)]
 pub(super) struct VideoSampleStats {
     pub dropped: u32,
+    // Actual incomplete/invalid RTP assemblies, not dependent AUs suppressed during recovery.
+    pub network_damaged:u32,
+    pub queue_rejected:u32,
     pub source_frame_duration_us: Option<u64>,
     pub encoded_resolution: Option<(u32, u32)>,
 }
@@ -33,6 +36,8 @@ pub(super) struct VideoSampleStats {
 impl VideoSampleStats {
     fn merge(&mut self, other: Self) {
         self.dropped = self.dropped.saturating_add(other.dropped);
+        self.network_damaged=self.network_damaged.saturating_add(other.network_damaged);
+        self.queue_rejected=self.queue_rejected.saturating_add(other.queue_rejected);
         if other.source_frame_duration_us.is_some() {
             self.source_frame_duration_us = other.source_frame_duration_us;
         }
@@ -291,6 +296,7 @@ impl VideoRtp {
                 *keyframe_requested = true;
                 self.record_damage(worker);
                 frame_was_damaged = true;
+                stats.network_damaged=stats.network_damaged.saturating_add(1);
                 stats.dropped = stats.dropped.saturating_add(1);
             }
         }
@@ -320,6 +326,7 @@ impl VideoRtp {
                 self.next_sequence = None;
                 *keyframe_requested = true;
                 self.record_damage(worker);
+                stats.network_damaged=stats.network_damaged.saturating_add(1);
                 stats.dropped = stats.dropped.saturating_add(1);
                 return stats;
             }
@@ -406,6 +413,7 @@ impl VideoRtp {
         if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
             // A saturated queue is not an AVCDEC error. Keep accepted AUs in order,
             // wait for IDR after a lost reference, and never increment generation here.
+            stats.queue_rejected=stats.queue_rejected.saturating_add(1);
             let first=self.queue_recovery.rejected();
             self.overflow_count=self.overflow_count.saturating_add(1);
             let now=Instant::now();

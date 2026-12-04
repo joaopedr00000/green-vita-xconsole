@@ -21,6 +21,7 @@ const CLEAN_INCREASE_STEP_BPS: u32 = 1_000_000;
 pub(crate) struct AdaptiveBitrate {
     home:bool,
     home_pressure:bool,
+    home_pressure_since:Option<Instant>,
     cloud_pressure_since:Option<Instant>,cloud_pressure:bool,
     target_bps: u32,
     profile: StreamProfile,
@@ -41,8 +42,12 @@ impl AdaptiveBitrate {
         if !home{return Self::new();}
         Self::with_session_profile(active_stream_profile(),true)
     }
-    pub(crate) fn observe_home_pressure(&mut self,backlog:bool,jitter:u64,rtt:Option<u64>){
-        if self.home{self.home_pressure|=backlog||jitter>=10_000||rtt.is_some_and(|v|v>=100_000);}
+    pub(crate) fn observe_home_pressure(&mut self,now:Instant,backlog:bool,jitter:u64,rtt:Option<u64>){
+        if !self.home{return;}
+        if crate::streaming::policy::home_b422_pressure(backlog,jitter,rtt){
+            let since=*self.home_pressure_since.get_or_insert(now);
+            if now.saturating_duration_since(since)>=Duration::from_millis(200){self.home_pressure=true;}
+        }else{self.home_pressure_since=None;}
     }
     pub(crate) fn observe_cloud_pressure(&mut self,now:Instant,backlog:bool,rtt:Option<u64>,jitter:u64){
         if self.home{return;}
@@ -59,7 +64,7 @@ impl AdaptiveBitrate {
         let saved_hint=if home{0}else{read_hint(profile)};
         let initial=if home{crate::streaming::policy::home_initial_bps(profile.starting_bitrate(),profile.bitrate_cap())}else{crate::streaming::policy::bounded_link_hint(profile.starting_bitrate(),profile.bitrate_cap(),saved_hint)};
         Self {
-            home,home_pressure:false,cloud_pressure_since:None,cloud_pressure:false,
+            home,home_pressure:false,home_pressure_since:None,cloud_pressure_since:None,cloud_pressure:false,
             target_bps: if home{initial}else{initial.clamp(MIN_BPS, profile.bitrate_cap())},
             profile,
             window_started: now,
@@ -94,8 +99,8 @@ impl AdaptiveBitrate {
         if self.home{
             if now.saturating_duration_since(self.window_started)>=Duration::from_secs(1){
                 let bad=self.damaged_frames>=2||self.home_pressure;
-                let clean=self.damaged_frames==0&&!self.home_pressure;
-                let next=crate::streaming::policy::home_next_bps(self.target_bps,self.profile.bitrate_cap(),bad,clean,now.saturating_duration_since(self.last_increase).as_secs());
+                let clean=self.damaged_frames<2&&!self.home_pressure;
+                let next=crate::streaming::policy::home_b422_next_bps(self.target_bps,self.profile.bitrate_cap(),bad,clean,now.saturating_duration_since(self.last_increase).as_secs());
                 changed=next!=self.target_bps;
                 if bad||!clean||changed{self.last_increase=now;}
                 if changed{crate::diagnostics::home_bitrate_change(self.target_bps,next,self.damaged_frames,self.home_pressure);}

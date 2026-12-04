@@ -5,7 +5,9 @@ pub(crate) fn audio_gain_percent()->u32{AUDIO_GAIN.load(Ordering::Relaxed)}
 static ACTIVE_TEXTURES:AtomicU32=AtomicU32::new(0);
 pub(crate) fn record_texture(count:usize){ACTIVE_TEXTURES.store(count as u32,Ordering::Relaxed);}
 pub(crate) fn texture_count()->u32{ACTIVE_TEXTURES.load(Ordering::Relaxed)}
-pub(crate) fn texture_format()->&'static str{"BGR565"}
+static ACTIVE_FORMAT:AtomicU32=AtomicU32::new(255);
+pub(crate) fn record_texture_format(v:crate::settings::VideoQuality){ACTIVE_FORMAT.store(v as u32,Ordering::Relaxed);}
+pub(crate) fn texture_format()->&'static str{match ACTIVE_FORMAT.load(Ordering::Relaxed){0=>"BGR565",1=>"NV12",2=>"RGBA8888",_=>"UNALLOCATED"}}
 pub(crate) fn configure(s:&crate::settings::Settings){AUDIO_GAIN.store(s.lab_audio_gain_percent.clamp(100,150),Ordering::Relaxed);}
 #[cfg(target_os="vita")]
 fn pin(mask:u32,label:&'static str){let r=unsafe{vitasdk_sys::sceKernelChangeThreadCpuAffinityMask(vitasdk_sys::sceKernelGetThreadId(),mask as i32)};crate::diagnostics::step(label,if r>=0{"OK"}else{"FAILED"});}

@@ -128,6 +128,7 @@ impl VitaSurface {
             Err(error)=>return Err(error),
         };
         crate::settings::record_video_quality(effective);
+        crate::experimental::record_texture_format(effective);
         crate::diagnostics::step("video_quality",effective.name());
         eprintln!("Video quality requested={} effective={}",requested.name(),effective.name());
         crate::experimental::record_texture(textures.len());

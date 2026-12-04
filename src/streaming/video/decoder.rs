@@ -317,7 +317,7 @@ impl HwVideoDecoder {
         let Some(at)=self.last_submit else{return 0;};
         let elapsed=at.elapsed().as_micros() as u64;
         let base=super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(elapsed);
-        let wait=super::timing::home_b393_floor_us(period,self.seq,queued,age,raw,idr).saturating_sub(elapsed);
+        let wait=super::timing::home_b422_floor_us(period,self.seq,queued,age,raw,idr).saturating_sub(elapsed);
         if wait<base{self.home_accelerated=self.home_accelerated.saturating_add(1);self.home_saved_us=self.home_saved_us.saturating_add(base-wait);}
         wait
     }

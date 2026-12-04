@@ -315,3 +315,42 @@ impl FuIntegrity{
   let mut f=FuIntegrity::default();assert!(!f.observe(&[0x7c,0x45,1]));assert!(!f.observe(&[0x7c,0xc5,1]));assert!(!f.observe(&[0x7c]));assert!(f.observe(&[0x7c,0x85,1]));assert!(!f.observe(&[0x7c,0x41,1]));assert!(!f.observe(&[0x61,1]));assert!(!f.complete());
  }
 }
+
+ // B422: avoid treating local queue overflow or a single stale RTT as network congestion.
+ pub fn home_b422_pressure(backlog:bool,jitter:u64,rtt:Option<u64>)->bool{
+     jitter>=20_000 || (backlog && (jitter>=5_000 || rtt.is_some_and(|v|v>=100_000)))
+ }
+ pub fn home_b422_next_bps(current:u32,cap:u32,bad:bool,clean:bool,clean_secs:u64)->u32{
+     if bad{(current.saturating_mul(4)/5).max(1_800_000).min(cap)}
+     else if clean&&clean_secs>=8{current.saturating_add(250_000).min(cap)}
+     else{current}
+ }
+ // A fast LAN can repair missing packets within a shorter hold, but unknown
+ // or WAN paths keep the existing B393 bounds. Only incomplete frames wait.
+ pub fn home_b422_reorder_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,recent:bool)->u64{
+     if rtt.is_some_and(|v|(1..=10_000).contains(&v))&&jitter<=3_000{
+         if missing||recent{base.min(24)}else{base.min(16)}
+     }else{home_reorder_grace_ms(base,jitter,rtt,missing,recent)}
+ }
+ #[cfg(test)]mod b422_home_policy_tests{
+     use super::*;
+     #[test]fn isolated_rtt_and_local_queue_are_not_network_pressure(){
+         assert!(!home_b422_pressure(false,1000,Some(250000)));
+         assert!(!home_b422_pressure(true,1000,Some(4000)));
+         assert!(home_b422_pressure(true,6000,Some(4000)));
+         assert!(home_b422_pressure(false,20000,None));
+     }
+     #[test]fn feedback_recovers_in_small_steps(){
+         assert_eq!(home_b422_next_bps(3500000,6000000,true,false,0),2800000);
+         assert_eq!(home_b422_next_bps(1800000,6000000,true,false,0),1800000);
+         assert_eq!(home_b422_next_bps(1800000,6000000,false,true,7),1800000);
+         assert_eq!(home_b422_next_bps(1800000,6000000,false,true,8),2050000);
+         assert_eq!(home_b422_next_bps(5900000,6000000,false,true,8),6000000);
+     }
+     #[test]fn measured_lan_only(){
+         assert_eq!(home_b422_reorder_ms(32,1000,Some(4000),false,false),16);
+         assert_eq!(home_b422_reorder_ms(32,1000,Some(4000),true,true),24);
+         assert_eq!(home_b422_reorder_ms(32,1000,None,false,false),32);
+         assert_eq!(home_b422_reorder_ms(32,1000,Some(50000),true,true),32);
+     }
+ }

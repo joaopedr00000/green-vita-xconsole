@@ -329,3 +329,31 @@ pub(crate) fn home_b393_floor_us(period:u64,seq:u64,queued:usize,age:u64,raw:Opt
   assert_eq!(home_b393_floor_us(33333,100,1,100000,Some(33333),false),29999);
  }
 }
+
+ // B422 xHome only: recover BEFORE the six-AU queue fills. Keep startup,
+ // keyframes and idle cadence unchanged. Never skip compressed references.
+ pub(crate) fn home_b422_floor_us(period:u64,seq:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
+     let base=home_b393_floor_us(period,seq,queued,age,raw,idr);
+     if idr||seq<16{return base;}
+     match period{
+         16_667 if queued>=3&&age>=30_000=>base.min(8_000),
+         16_667 if queued>=2&&age>=16_000=>base.min(10_000),
+         16_667 if queued>=1&&age>=33_000=>base.min(12_000),
+         33_333 if queued>=3&&age>=66_000=>base.min(15_000),
+         33_333 if queued>=2&&age>=33_000=>base.min(20_000),
+         _=>base
+     }
+ }
+ #[cfg(test)]mod b422_home_pacing_tests{
+     use super::*;
+     #[test]fn early_bounded_recovery(){
+         assert_eq!(home_b422_floor_us(16667,100,2,16000,Some(16667),false),10000);
+         assert_eq!(home_b422_floor_us(16667,100,3,30000,None,false),8000);
+         assert_eq!(home_b422_floor_us(33333,100,2,33000,Some(33333),false),20000);
+         for p in [16667,33333]{for q in 0..6{for a in [0,16000,33000,100000]{
+             assert_eq!(home_b422_floor_us(p,15,q,a,None,false),home_b393_floor_us(p,15,q,a,None,false));
+             assert_eq!(home_b422_floor_us(p,100,q,a,None,true),home_b393_floor_us(p,100,q,a,None,true));
+         }}}
+         assert_eq!(home_b422_floor_us(16667,100,0,100000,None,false),15000);
+     }
+ }

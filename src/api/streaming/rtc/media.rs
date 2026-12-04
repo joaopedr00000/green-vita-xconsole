@@ -33,6 +33,7 @@ struct VideoStats {
 pub(crate) struct VideoReceiver {
     home:bool,
     home_last_pressure:Option<Instant>,
+    home_network_damage:u64,home_queue_rejected:u64,
     home_grace_ms:u64,home_grace_changes:u64,home_extended_packets:u64,
     integrity_fast_nacks:u64,integrity_fast_packets:u64,integrity_texture_resyncs:u64,
     track_id: Option<MediaStreamTrackId>,
@@ -70,9 +71,9 @@ impl VideoReceiver {
         direct_output: Arc<DirectVideoOutput>,
         home:bool,
     ) -> Result<Self> {
-        if home{crate::diagnostics::step("home_policy","B393_ACTIVE");}else{crate::diagnostics::step("b394_integrity","CLOUD_ONLY_NO_NEW_BUFFER");}
+        if home{crate::diagnostics::step("home_policy","B422_ACTIVE");}else{crate::diagnostics::step("b394_integrity","CLOUD_ONLY_NO_NEW_BUFFER");}
         Ok(Self {
-            home,home_last_pressure:None,home_grace_ms:0,home_grace_changes:0,home_extended_packets:0,
+            home,home_last_pressure:None,home_network_damage:0,home_queue_rejected:0,home_grace_ms:0,home_grace_changes:0,home_extended_packets:0,
             integrity_fast_nacks:0,integrity_fast_packets:0,integrity_texture_resyncs:0,
             track_id: None,
             receiver_id: None,
@@ -145,7 +146,7 @@ impl VideoReceiver {
             let missing=!self.missing_video_packets.is_empty();
             if missing||self.jitter_us>=5_000{self.home_last_pressure=Some(now);}
             let recent=self.home_last_pressure.is_some_and(|at|now.saturating_duration_since(at)<Duration::from_secs(1));
-            let chosen=crate::streaming::policy::home_reorder_grace_ms(grace_ms,self.jitter_us,self.rtt_us,missing,recent);
+            let chosen=crate::streaming::policy::home_b422_reorder_ms(grace_ms,self.jitter_us,self.rtt_us,missing,recent);
             if chosen!=self.home_grace_ms{self.home_grace_changes=self.home_grace_changes.saturating_add(1);self.home_grace_ms=chosen;}
             if chosen>grace_ms{self.home_extended_packets=self.home_extended_packets.saturating_add(1);}
             chosen
@@ -157,7 +158,11 @@ impl VideoReceiver {
             .stats
             .dropped
             .saturating_add(sample_stats.dropped as u64);
-        self.bitrate.frame_damaged(sample_stats.dropped as u64);
+        if self.home{
+            self.home_network_damage=self.home_network_damage.saturating_add(sample_stats.network_damaged as u64);
+            self.home_queue_rejected=self.home_queue_rejected.saturating_add(sample_stats.queue_rejected as u64);
+            self.bitrate.frame_damaged(sample_stats.network_damaged as u64);
+        }else{self.bitrate.frame_damaged(sample_stats.dropped as u64);}
         if let Some(duration)=sample_stats.source_frame_duration_us {
             self.stats.last_sample_duration_us=Some(duration);self.cadence.observe(duration);
         }
@@ -168,7 +173,8 @@ impl VideoReceiver {
 
     pub(crate) fn expire_video_hold(&mut self,keyframe_requested:&mut bool){
         let s=self.rtp.expire_held(&self.decoder,keyframe_requested);
-        self.stats.dropped=self.stats.dropped.saturating_add(s.dropped as u64);self.bitrate.frame_damaged(s.dropped as u64);
+        self.stats.dropped=self.stats.dropped.saturating_add(s.dropped as u64);
+        if self.home{self.home_network_damage=self.home_network_damage.saturating_add(s.network_damaged as u64);self.home_queue_rejected=self.home_queue_rejected.saturating_add(s.queue_rejected as u64);self.bitrate.frame_damaged(s.network_damaged as u64);}else{self.bitrate.frame_damaged(s.dropped as u64);}
         if let Some(d)=s.source_frame_duration_us{self.stats.last_sample_duration_us=Some(d);self.cadence.observe(d);}
         if s.encoded_resolution.is_some(){self.stats.encoded_resolution=s.encoded_resolution;}
     }
@@ -332,7 +338,7 @@ impl VideoReceiver {
     /// RTCP REMB is a bounded receiver request; the service may ignore it.
     /// Never send 1080p/1440p metadata or renegotiate a larger decoder surface.
     pub(crate) fn adapt_bitrate(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
-        if self.home{self.bitrate.observe_home_pressure(self.decoder.pending_count()>=4,self.jitter_us,self.rtt_us);}
+        if self.home{self.bitrate.observe_home_pressure(now,self.decoder.pending_count()>=4,self.jitter_us,self.rtt_us);}
         else{self.bitrate.observe_cloud_pressure(now,self.decoder.pending_count()>=4,self.rtt_us,self.jitter_us);}
         let Some(bitrate) = self.bitrate.sample(now) else { return; };
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
@@ -368,7 +374,7 @@ impl VideoReceiver {
         }
         let elapsed = now.duration_since(self.last_stats_report).as_secs_f64();
         self.last_stats_report = now;
-        if self.home{crate::diagnostics::home_reorder_window(self.home_grace_ms,self.home_grace_changes,self.home_extended_packets,self.missing_video_packets.len(),self.jitter_us,self.rtt_us);self.home_grace_changes=0;self.home_extended_packets=0;}
+        if self.home{crate::diagnostics::step("home_b422_damage",&format!("network_assemblies={} queue_rejections={}",self.home_network_damage,self.home_queue_rejected));crate::diagnostics::home_reorder_window(self.home_grace_ms,self.home_grace_changes,self.home_extended_packets,self.missing_video_packets.len(),self.jitter_us,self.rtt_us);self.home_grace_changes=0;self.home_extended_packets=0;}
         if !self.home{crate::diagnostics::integrity_window(self.integrity_fast_nacks,self.integrity_fast_packets,self.integrity_texture_resyncs);self.integrity_fast_nacks=0;self.integrity_fast_packets=0;self.integrity_texture_resyncs=0;}
         let rx_mbps = (self.stats.rx_payload_bytes as f64) * 8.0
             / elapsed / 1_000_000.0;
