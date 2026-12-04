@@ -50,22 +50,9 @@ mod fs_utils {
     }
 }
 
-fn main() -> anyhow::Result<()> {
-    storage_migration::startup()?;
-    update_install::startup()?;
-    run_app()?;
-    if update_install::requested(){return update_install::finish();}
-    Ok(())
-}
-fn run_app()->anyhow::Result<()>{
-    let _app_util = safe_memory::AppUtil::initialize()?;
-    diagnostics::initialize();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    runtime.block_on(async {
-        let app = App::new()?;
-        shell::run(app).await
-    })
+mod floor_lab;
+mod floor_policy;
+fn main()->anyhow::Result<()>{
+    let _app_util=safe_memory::AppUtil::initialize()?;
+    floor_lab::run()
 }

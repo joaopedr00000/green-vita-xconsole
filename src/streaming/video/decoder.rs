@@ -311,18 +311,18 @@ impl HwVideoDecoder {
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
     pub(super) fn decode_size(&self)->(u32,u32){self.decode_size}
     pub(super) fn feed_wait_us(&self,period:u64,queued:usize,age:u64)->u64{
-        self.last_submit.map_or(0,|at|super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(at.elapsed().as_micros() as u64))
+        self.last_submit.map_or(0,|at|crate::floor_policy::feed_floor(super::timing::recovery_floor_us(period,self.seq,queued,age),period,self.seq).saturating_sub(at.elapsed().as_micros() as u64))
     }
     pub(super) fn home_feed_wait_us(&mut self,period:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
         let Some(at)=self.last_submit else{return 0;};
         let elapsed=at.elapsed().as_micros() as u64;
         let base=super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(elapsed);
-        let wait=super::timing::home_b422_floor_us(period,self.seq,queued,age,raw,idr).saturating_sub(elapsed);
+        let wait=crate::floor_policy::feed_floor(super::timing::home_b422_floor_us(period,self.seq,queued,age,raw,idr),period,if idr{0}else{self.seq}).saturating_sub(elapsed);
         if wait<base{self.home_accelerated=self.home_accelerated.saturating_add(1);self.home_saved_us=self.home_saved_us.saturating_add(base-wait);}
         wait
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
-    pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}self.probe.delay(self.seq,self.pending.len(),period,raw,age)}
+    pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}crate::floor_policy::pull_plan(self.probe.delay(self.seq,self.pending.len(),period,raw,age),self.seq,self.pending.len(),period,raw)}
     pub(super) fn pull_skipped(&mut self,probe:bool){self.pull_stats.skipped+=1;if probe{self.pull_stats.probe_skipped+=1;}}
     pub(super) fn pull_output_busy(&mut self){self.pull_skipped(true);self.pull_stats.probe_output_busy+=1;}
     pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64,probe:bool,delay:u64,wait_us:u64)->Result<Option<FrameTiming>>{

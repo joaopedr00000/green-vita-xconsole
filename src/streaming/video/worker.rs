@@ -32,6 +32,7 @@ enum DecoderCommand {
 pub(crate) type DecodeResult = Result<DecodedFrame, String>;
 
 pub struct VideoDecodeWorker {
+    lab_thread:Option<std::thread::JoinHandle<()>>,
     home:bool,
     access_units: Sender<QueuedAccessUnit>,
     commands: Sender<DecoderCommand>,
@@ -62,7 +63,7 @@ impl VideoDecodeWorker {
         let worker_result_ready = Arc::clone(&result_ready);
         let worker_direct_output = Arc::clone(&direct_output);
 
-        std::thread::Builder::new()
+        let lab_thread=std::thread::Builder::new()
             .name("green-vita-video-decode".to_owned())
             .spawn(move || {
                 #[cfg(target_os = "vita")]
@@ -83,6 +84,7 @@ impl VideoDecodeWorker {
             .context("failed to spawn video decode worker")?;
 
         Ok(Self {
+            lab_thread:Some(lab_thread),
             home,
             access_units,
             commands,
@@ -143,6 +145,7 @@ impl Drop for VideoDecodeWorker {
     fn drop(&mut self) {
         self.generation.fetch_add(1,Ordering::AcqRel);
         let _ = self.commands.send(DecoderCommand::Stop);
+        if let Some(t)=self.lab_thread.take(){let _=t.join();}
     }
 }
 
@@ -360,6 +363,8 @@ fn decode_queued_access_unit(
     let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
     if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
     let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait)));
+    crate::floor_policy::PULL_CALLS.fetch_add(1,Ordering::Relaxed);
+    match &pulled{Ok(Ok(Some(_)))=>{crate::floor_policy::PULL_PICTURES.fetch_add(1,Ordering::Relaxed);},Ok(Ok(None))=>{},_=>{crate::floor_policy::PULL_ERRORS.fetch_add(1,Ordering::Relaxed);}}
     match pulled{
         Ok(Ok(Some(t))) if t.generation==generation.load(Ordering::Acquire)=>{
             let done=Instant::now();metrics::METRICS.decoded.fetch_add(1,Ordering::Relaxed);

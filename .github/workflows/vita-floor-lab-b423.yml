@@ -1,0 +1,62 @@
+name: GreenVita Latency Floor Lab B423
+on:
+  push:
+    branches: [vita-latency-floor-lab-b423]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: greenvita-floor-b423
+  cancel-in-progress: true
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python3 scripts/generate-floor-fixtures.py
+      - run: rustc --edition=2024 --test src/floor_policy.rs -o /tmp/floor-policy && /tmp/floor-policy
+      - run: rustc --edition=2024 --test src/floor_lab/fixture.rs -o /tmp/floor-fixture && /tmp/floor-fixture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: B423-Fixtures
+          path: lab-fixtures/*.aupack
+          if-no-files-found: error
+  build:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/download-artifact@v4
+        with:
+          name: B423-Fixtures
+          path: lab-fixtures
+      - name: Test production timing and build isolated lab
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "423"
+          GV_STREAM_ENGINE: modern
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: |
+          rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/timing && /tmp/timing
+          rustc --edition=2024 --test src/streaming/policy.rs -o /tmp/policy && /tmp/policy
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert b"GVFLRLAB1" in z.read("sce_sys/param.sfo")
+              assert len(z.read("eboot.bin"))>100000
+          Path("GreenVita-Latency-Floor-B423.vpk").write_bytes(p.read_bytes())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-Latency-Floor-B423
+          path: GreenVita-Latency-Floor-B423.vpk
+          if-no-files-found: error
