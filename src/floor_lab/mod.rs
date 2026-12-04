@@ -82,7 +82,7 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
   if let Ok(mut slot)=worker.latest_result.try_lock(){if matches!(slot.take(),Some(Err(_))){errors+=1;break;}}
   if last_present.is_none_or(|at|us(at.elapsed())>=gate){
    if let Some(frame)=res.output.try_claim_latest(){
-    let at=Instant::now();c.set_draw_color(Color::BLACK);c.clear();c.copy(&res.textures[frame.texture_index],None,None).map_err(anyhow::Error::msg)?;c.present();let done=Instant::now();last_present=Some(done);
+    let at=Instant::now();c.set_draw_color(Color::BLACK);c.clear();if let Err(err)=c.copy(&res.textures[frame.texture_index],None,None){writeln!(r,"RENDER_ERROR {err}")?;errors+=1;break;}c.present();let done=Instant::now();last_present=Some(done);
     if frame.enqueued_at>=warm_at&&frame.enqueued_at<end{
      presented+=1;
      if frame.stages.verified{total.add(us(done.saturating_duration_since(frame.enqueued_at)));age.add(frame.stages.decoder_age_us);queue.add(frame.stages.queue_us);claim.add(us(at.saturating_duration_since(frame.decoded_at)));}else{unmatched+=1;}
@@ -109,12 +109,12 @@ fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Pr
  writeln!(r,"CASE_BEGIN id={idx} profile={profile:?} fps={fps} seconds={seconds} burst={burst} home={home}")?;memory(r)?;flush(r)?;
  match run_case(c,e,r,profile,fps,seconds,burst,home){Ok(s)=>Ok(Some(s)),Err(err)=>{writeln!(r,"CASE_ERROR id={idx} {err:#}")?;flush(r)?;if err.to_string()=="user aborted"{Err(err)}else{Ok(None)}}}
 }
-fn winner(scores:&[Score],fps:u64,r:&mut Report)->Result<Profile>{
+fn winner(scores:&[Score],fps:u64,required_baselines:usize,r:&mut Report)->Result<Profile>{
  let mut v:Vec<_>=scores.iter().filter(|s|s.fps==fps&&s.eligible&&s.profile.quality==Q::LowLatency).collect();
  v.sort_by_key(|s|(s.p95,s.mean,s.p99,std::cmp::Reverse(s.coverage)));
  for (i,s) in v.iter().enumerate(){writeln!(r,"RANK fps={fps} rank={} name={} mean_us={} p95_us={} p99_us={} coverage_bp={}",i+1,s.profile.name,s.mean,s.p95,s.p99,s.coverage)?;}
  let baseline:Vec<_>=v.iter().filter(|s|s.profile.name.starts_with("baseline")).collect();
- let chosen=v.first().filter(|s|!baseline.is_empty()&&baseline.iter().all(|b|s.mean+1000<=b.mean&&s.p95<=b.p95)).map_or(BASE,|s|s.profile);
+ let chosen=v.first().filter(|s|baseline.len()>=required_baselines&&baseline.iter().all(|b|s.mean+1000<=b.mean&&s.p95<=b.p95)).map_or(BASE,|s|s.profile);
  writeln!(r,"CANDIDATE fps={fps} name={} config={chosen:?} scope=offline_only baseline_required=true",chosen.name)?;flush(r)?;Ok(chosen)
 }
 pub fn run()->Result<()>{
@@ -137,7 +137,7 @@ pub fn run()->Result<()>{
  let result=(||->Result<()>{
   let profiles:&[Profile]=if quick{&QUICK}else{&FULL};let seconds=if quick{145}else{180};let mut scores=Vec::new();let mut idx=0;
   for fps in [60,30]{for &profile in profiles{idx+=1;if let Some(s)=execute(&mut c,&mut e,&mut r,profile,fps,seconds,false,false,idx)?{scores.push(s);}}}
-  let w60=winner(&scores,60,&mut r)?;let w30=winner(&scores,30,&mut r)?;
+  let w60=winner(&scores,60,if quick{2}else{1},&mut r)?;let w30=winner(&scores,30,if quick{2}else{1},&mut r)?;
   if !quick{
    for (fps,win) in [(60,w60),(30,w30)]{for home in [false,true]{for profile in [BASE,win]{idx+=1;let _=execute(&mut c,&mut e,&mut r,profile,fps,180,true,home,idx)?;}}}
    for (fps,win) in [(60,w60),(30,w30)]{idx+=1;let _=execute(&mut c,&mut e,&mut r,win,fps,3600,false,false,idx)?;}

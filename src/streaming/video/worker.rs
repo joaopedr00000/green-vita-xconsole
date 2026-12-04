@@ -246,7 +246,7 @@ fn decode_queued_access_unit(
     let wait=if access_unit.home{
         decoder.as_mut().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.home_feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64,access_unit.source_duration_us,access_unit.clean_idr))
     }else{
-        decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64))
+        decoder.as_ref().filter(|d|!d.generation_changed(access_unit.generation)).map_or(0,|d|d.feed_wait_us(access_unit.feed_period_us,remaining,access_unit.queued_at.elapsed().as_micros() as u64,access_unit.clean_idr))
     };
     if wait>0{std::thread::sleep(std::time::Duration::from_micros(wait));}
     let paced_wait_us=if wait>0{pace_started.elapsed().as_micros() as u64}else{0};
