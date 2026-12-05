@@ -217,14 +217,14 @@ impl ApiClient {
                     },
                     Err(error) => {
                         crate::diagnostics::failure("xgpuconsole_session", &format!("{error:#}"));
-                        eprintln!("xgpuconsole session refused; retrying original xgpuweb: {error:#}");
+                        eprintln!("xgpuconsole session refused; retrying original xgpuweb: {}",crate::diagnostics::error_code(&format!("{error:#}")));
                     }
                 }
             }
         }
 
         match self
-            .start_stream_with_credentials(self.config.cloud.clone(), &path, &body, false)
+            .start_web_with_region_recovery(self.config.cloud.clone(), &path, &body, "xgpuweb_session")
             .await
         {
             Ok(stream) => {
@@ -236,11 +236,52 @@ impl ApiClient {
                     return Err(error);
                 };
                 crate::diagnostics::step("xgpuwebf2p", "FALLBACK_REQUESTED");
-                self.start_stream_with_credentials(fallback, &path, &body, false)
+                self.start_web_with_region_recovery(fallback, &path, &body, "xgpuwebf2p_session")
                     .await
             }
             Err(error) => Err(error),
         }
+    }
+
+    // Only the normal web cloud path uses the token's own advertised alternate
+    // hosts. Never change the saved preference, xHome, console metadata, token,
+    // or offering. Never retry a session after a timeout/ambiguous response.
+    async fn start_web_with_region_recovery(
+        &self, credentials:EndpointCredentials, path:&str, body:&Value, stage:&'static str
+    )->Result<Stream>{
+        let original=match self.start_stream_with_credentials(credentials.clone(),path,body,false).await{
+            Ok(stream)=>return Ok(stream),
+            Err(error)=>error,
+        };
+        let message=original.to_string();
+        crate::diagnostics::failure(stage,&message);
+        if !super::region::cloud_region_mismatch(&message){return Err(original);}
+        let alternatives=super::region::cloud_retry_hosts(
+            &credentials.host,&credentials.default_host,
+            credentials.regions.iter().map(|r|(r.name.as_str(),r.host.as_str())),&message,2
+        );
+        if alternatives.is_empty(){
+            crate::diagnostics::step("cloud_region_recovery","NO_ADVERTISED_ALTERNATIVE");
+            return Err(original.context("xCloud region mismatch; no alternative endpoint advertised by the service"));
+        }
+        for host in alternatives{
+            let mut candidate=credentials.clone();
+            candidate.host=host;
+            crate::diagnostics::step("cloud_region_recovery","ADVERTISED_WEB_ENDPOINT_RETRY");
+            match self.start_stream_with_credentials(candidate,path,body,false).await{
+                Ok(stream)=>{
+                    crate::diagnostics::step("cloud_region_recovery","SESSION_CREATED");
+                    return Ok(stream);
+                }
+                Err(error)=>{
+                    let reason=error.to_string();
+                    crate::diagnostics::failure("cloud_region_retry",&reason);
+                    if !super::region::cloud_region_mismatch(&reason){return Err(error);}
+                }
+            }
+        }
+        crate::diagnostics::step("cloud_region_recovery","ALL_ATTEMPTED_ENDPOINTS_REJECTED");
+        Err(original.context("xCloud region mismatch; advertised alternatives rejected"))
     }
 
     async fn start_stream_with_credentials(

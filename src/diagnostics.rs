@@ -40,7 +40,9 @@ pub(crate) fn step(stage: &'static str, result: &'static str) {
 
 /// Collapse a server error down to an allowlisted diagnostic reason.
 pub(crate) fn error_code(message: &str) -> &'static str {
-    if message.contains("DeviceTypeNotAllowed") {
+    if message.contains("400") && (message.to_ascii_lowercase().contains("unexpected host format or region") || message.to_ascii_lowercase().contains("unexpected host origin") || message.contains("xCloud region mismatch")) {
+        "HTTP_400_REGION_MISMATCH"
+    } else if message.contains("DeviceTypeNotAllowed") {
         "DeviceTypeNotAllowed"
     } else if message.contains("OfferingDoesNotContainTitle") {
         "OfferingDoesNotContainTitle"
