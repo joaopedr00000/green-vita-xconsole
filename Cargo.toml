@@ -1,6 +1,6 @@
 [package]
 name = "green-vita"
-version = "0.3.9-lab.8"
+version = "0.3.9-lab.9"
 edition = "2024"
 
 [dependencies]
@@ -31,8 +31,8 @@ ring = { git = "https://github.com/vita-rust/ring.git", branch = "v0.17.14-vita"
 rtc-shared = { git = "https://github.com/Day-OS/rtc.git", branch = "vita" }
 
 [package.metadata.vita]
-title_id = "GVFLRLAB1"
-title_name = "GreenVita Latency Floor Lab"
+title_id = "GVDEEP424"
+title_name = "GreenVita AVCDEC Deep Lab"
 assets = "static"
 
 [profile.release]

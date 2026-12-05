@@ -1,35 +1,45 @@
-//! B423 standalone lab controls. No production branch changes.
-use std::sync::atomic::{AtomicU64,Ordering::Relaxed};
-static FEED:AtomicU64=AtomicU64::new(0);
-static FAST_PULL:AtomicU64=AtomicU64::new(2000);
-static SLOW_PULL:AtomicU64=AtomicU64::new(0);
-static DEPTH_TWO:AtomicU64=AtomicU64::new(0);
+//! B424 isolated public AVCDEC instrumentation. No private API or changed codec data.
+use std::sync::{Mutex,atomic::{AtomicU64,Ordering::Relaxed}};
+static MODE:AtomicU64=AtomicU64::new(0); // 0 control, 1 no pull, 2 fixed depth2, 3 fixed depth1, 4 recovery
+static FAST:AtomicU64=AtomicU64::new(4000);
+static SLOW:AtomicU64=AtomicU64::new(12000);
 pub static PULL_CALLS:AtomicU64=AtomicU64::new(0);
 pub static PULL_PICTURES:AtomicU64=AtomicU64::new(0);
 pub static PULL_ERRORS:AtomicU64=AtomicU64::new(0);
-pub fn configure(feed:u64,fast:u64,slow:u64,depth_two:bool){
- FEED.store(feed,Relaxed);FAST_PULL.store(fast,Relaxed);SLOW_PULL.store(slow,Relaxed);DEPTH_TWO.store(depth_two as u64,Relaxed);
- for a in [&PULL_CALLS,&PULL_PICTURES,&PULL_ERRORS]{a.store(0,Relaxed);}
+pub static PTS_ERRORS:AtomicU64=AtomicU64::new(0);
+#[derive(Clone,Copy,Default)]
+pub struct Cell{pub n:u64,pub pictures:u64,pub errors:u64,pub sum_us:u64,pub max_us:u64}
+#[derive(Clone)]
+pub struct Trace{pub pull:[[Cell;17];4],pub au:Cell,pub lag:[u64;9],pub skip_budget:u64,pub skip_busy:u64,pub skip_target:u64,pub skip_input:u64}
+impl Trace{const fn new()->Self{const Z:Cell=Cell{n:0,pictures:0,errors:0,sum_us:0,max_us:0};Self{pull:[[Z;17];4],au:Z,lag:[0;9],skip_budget:0,skip_busy:0,skip_target:0,skip_input:0}}}
+static TRACE:Mutex<Trace>=Mutex::new(Trace::new());
+pub fn configure(mode:u64,fast:u64,slow:u64){
+ MODE.store(mode,Relaxed);FAST.store(fast,Relaxed);SLOW.store(slow,Relaxed);
+ for a in [&PULL_CALLS,&PULL_PICTURES,&PULL_ERRORS,&PTS_ERRORS]{a.store(0,Relaxed);}
+ *TRACE.lock().unwrap_or_else(|e|e.into_inner())=Trace::new();
 }
-pub fn floor(base:u64,period:u64,seq:u64,percent:u64)->u64{
- if seq<16||percent==0||!matches!(period,16667|33333){base}else{base.min(period*percent.clamp(40,90)/100)}
+pub fn trace()->Trace{TRACE.lock().unwrap_or_else(|e|e.into_inner()).clone()}
+fn add(c:&mut Cell,elapsed:u64,picture:bool,error:bool){c.n+=1;c.pictures+=picture as u64;c.errors+=error as u64;c.sum_us=c.sum_us.saturating_add(elapsed);c.max_us=c.max_us.max(elapsed);}
+pub fn record_au(elapsed:u64,picture:bool,error:bool){add(&mut TRACE.lock().unwrap_or_else(|e|e.into_inner()).au,elapsed,picture,error)}
+pub fn record_pull(depth:usize,phase:u64,elapsed:u64,picture:bool,error:bool){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());add(&mut t.pull[depth.saturating_sub(1).min(3)][(phase/2000).min(16)as usize],elapsed,picture,error);}
+pub fn record_lag(lag:u64){TRACE.lock().unwrap_or_else(|e|e.into_inner()).lag[lag.min(8)as usize]+=1;}
+pub fn skip(kind:u8){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());match kind{0=>t.skip_budget+=1,1=>t.skip_busy+=1,2=>t.skip_target+=1,_=>t.skip_input+=1}}
+pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)->u64{
+ if mode==4&&seq>=16&&queued>=1&&age>=period&&matches!(period,16667|33333){base.min(period*60/100)}else{base}
 }
-pub fn feed_floor(base:u64,period:u64,seq:u64)->u64{floor(base,period,seq,FEED.load(Relaxed))}
-pub fn choose(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,fast:u64,slow:u64,depth_two:bool)->Option<(u64,bool)>{
- if seq<16{return original;}
- if period==16667{
-   if let Some((_,false))=original{return Some((fast.min(2000),false));}
-   if depth_two&&seq>=32&&pending==2&&raw.is_some_and(|x|(13000..=20000).contains(&x)){return Some((fast.min(2000),true));}
- }
- if period==33333&&slow!=0&&seq>=32&&pending==2&&raw.is_some_and(|x|(27000..=40000).contains(&x)){
-   if let Some((_,true))=original{return Some((slow.clamp(12000,16000),true));}
- }
- original
+pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{recovery_floor(base,period,seq,queued,age,MODE.load(Relaxed))}
+pub fn forced_depth()->usize{if MODE.load(Relaxed)==3{1}else{2}}
+pub fn choose(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,mode:u64,fast:u64,slow:u64,phase:u64)->Option<(u64,bool)>{
+ if mode==1{return None;}
+ if seq<32||!matches!(mode,2|3){return original;}
+ let target=if mode==3{1}else{2};
+ let offset=match (period,raw){(16667,Some(13000..=20000))=>fast,(33333,Some(27000..=40000))=>slow,_=>return original};
+ if pending==target{Some((offset.saturating_sub(phase),true))}else{original}
 }
-pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>)->Option<(u64,bool)>{
- choose(original,seq,pending,period,raw,FAST_PULL.load(Relaxed),SLOW_PULL.load(Relaxed),DEPTH_TWO.load(Relaxed)!=0)
+pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,phase:u64)->Option<(u64,bool)>{
+ choose(original,seq,pending,period,raw,MODE.load(Relaxed),FAST.load(Relaxed),SLOW.load(Relaxed),phase)
 }
 #[cfg(test)]mod tests{use super::*;
- #[test]fn baseline_and_warmup(){assert_eq!(floor(15000,16667,20,0),15000);assert_eq!(floor(16667,16667,10,40),16667);assert_eq!(floor(15000,16667,20,80),13333);}
- #[test]fn pull_guards(){assert_eq!(choose(None,20,2,16667,Some(16667),0,0,true),None);assert_eq!(choose(None,40,2,16667,Some(16667),1000,0,true),Some((1000,true)));assert_eq!(choose(None,40,2,16667,None,1000,0,true),None);assert_eq!(choose(Some((13000,true)),40,2,33333,Some(33333),2000,12000,false),Some((12000,true)));assert_eq!(choose(None,40,2,33333,Some(33333),2000,12000,false),None);}
+ #[test]fn guard(){assert_eq!(choose(None,31,1,16667,Some(16667),3,4000,12000,0),None);assert_eq!(choose(None,32,1,16667,Some(16667),3,4000,12000,1000),Some((3000,true)));assert_eq!(choose(None,32,1,16667,None,3,4000,12000,0),None);assert_eq!(choose(Some((2000,false)),32,3,16667,Some(16667),1,4000,12000,0),None);}
+ #[test]fn recovery_only_under_pressure(){assert_eq!(recovery_floor(15000,16667,32,0,50000,4),15000);assert_eq!(recovery_floor(15000,16667,32,2,10000,4),15000);assert_eq!(recovery_floor(15000,16667,32,2,20000,4),10000);assert_eq!(recovery_floor(15000,16667,0,2,20000,4),15000);}
 }

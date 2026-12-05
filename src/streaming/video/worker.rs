@@ -344,24 +344,24 @@ fn decode_queued_access_unit(
     let period=access_unit.feed_period_us;
     let age=||access_unit.queued_at.elapsed().as_micros() as u64;
     let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us,age())else{return;};
-    if !pull_budget(period,age(),access_units.len(),delay){d.pull_skipped(probe);return;}
+    if !pull_budget(period,age(),access_units.len(),delay){crate::floor_policy::skip(0);d.pull_skipped(probe);return;}
     let wait_started=Instant::now();
     if probe{
         // Cancel long speculative waits as soon as real input arrives. No spin.
         loop{
             let left=delay.saturating_sub(wait_started.elapsed().as_micros() as u64);
             if left==0{break;}
-            if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),left){d.pull_skipped(true);return;}
+            if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),left){crate::floor_policy::skip(0);d.pull_skipped(true);return;}
             std::thread::sleep(std::time::Duration::from_micros(left.min(2_000)));
         }
     }else{std::thread::sleep(std::time::Duration::from_micros(delay));}
     let actual_wait=wait_started.elapsed().as_micros() as u64;
-    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped(probe);return;}
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){crate::floor_policy::skip(0);d.pull_skipped(probe);return;}
     // Only speculative 30fps probes: let any already-published picture be
     // claimed before producing another. No change to proven 60fps pulls.
-    if probe&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){d.pull_output_busy();return;}
-    let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
-    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
+    if probe&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){crate::floor_policy::skip(1);d.pull_output_busy();return;}
+    let Some(target)=direct_output.try_lock_pull_target()else{crate::floor_policy::skip(2);d.pull_skipped(probe);return;};
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){crate::floor_policy::skip(3);d.pull_skipped(probe);return;}
     let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait)));
     crate::floor_policy::PULL_CALLS.fetch_add(1,Ordering::Relaxed);
     match &pulled{Ok(Ok(Some(_)))=>{crate::floor_policy::PULL_PICTURES.fetch_add(1,Ordering::Relaxed);},Ok(Ok(None))=>{},_=>{crate::floor_policy::PULL_ERRORS.fetch_add(1,Ordering::Relaxed);}}
