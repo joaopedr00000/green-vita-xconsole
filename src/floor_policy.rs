@@ -25,7 +25,7 @@ pub fn record_pull(depth:usize,phase:u64,elapsed:u64,picture:bool,error:bool){le
 pub fn record_lag(lag:u64){TRACE.lock().unwrap_or_else(|e|e.into_inner()).lag[lag.min(8)as usize]+=1;}
 pub fn skip(kind:u8){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());match kind{0=>t.skip_budget+=1,1=>t.skip_busy+=1,2=>t.skip_target+=1,_=>t.skip_input+=1}}
 pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)->u64{
- if mode==4&&seq>=16&&queued>=1&&age>=period&&matches!(period,16667|33333){base.min(period*60/100)}else{base}
+ if matches!(mode,4|5|6)&&seq>=16&&queued>=1&&age>=period&&matches!(period,16667|33333){let pct=match mode{5=>45,6=>75,_=>60};base.min(period*pct/100)}else{base}
 }
 pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{recovery_floor(base,period,seq,queued,age,MODE.load(Relaxed))}
 pub fn forced_depth()->usize{if MODE.load(Relaxed)==3{1}else{2}}

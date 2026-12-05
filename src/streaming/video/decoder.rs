@@ -443,3 +443,46 @@ impl HwVideoDecoder {
         Ok(result)
     }
 }
+
+/// Isolated cold/warm prefix test. The target is never published or displayed.
+/// Every returned PTS must be from an actually submitted AU, once and in order.
+/// Empty-AU pulls use the same public API and validation as the production decoder.
+pub(crate) fn isolated_probe(config:DecoderConfig,output:&super::DirectVideoOutput,aus:&[&[u8]],prefix:usize,spacing_us:u64,pause_us:u64,pts_step:u64,pulls:usize)->Result<Vec<String>>{
+ if prefix==0||prefix>aus.len()||prefix>32||pulls>6||pts_step==0{bail!("isolated probe bounds");}
+ let mut backend=PublicDecoder::new(config)?;
+ let mut pending=Vec::<u64>::new();let mut last=None::<u64>;let mut lines=Vec::new();
+ let mut last_submit=Instant::now();
+ for (i,au) in aus.iter().take(prefix).enumerate(){
+  if i>0{let due=last_submit+std::time::Duration::from_micros(spacing_us);std::thread::sleep(due.saturating_duration_since(Instant::now()));}
+  let id=(i as u64+1)*pts_step;let mut data=au.to_vec();let _=super::au_normalize::normalize(&mut data);
+  let target=output.try_lock_pull_target().ok_or_else(||anyhow::anyhow!("probe target unavailable"))?;
+  pending.push(id);last_submit=Instant::now();
+  let result=backend.decode(&mut data,target.target(),id)?;
+  let elapsed=last_submit.elapsed().as_micros();
+  if let Some(pts)=result{
+   let pos=pending.iter().position(|&x|x==pts).ok_or_else(||anyhow::anyhow!("isolated AU PTS not pending: {pts}"))?;
+   if last.is_some_and(|v|pts<=v){bail!("isolated AU PTS duplicate/reversed");}
+   pending.remove(pos);last=Some(pts);
+  }
+  lines.push(format!("ISO_AU ordinal={} pts={id} output={result:?} pending={} call_us={elapsed}",i+1,pending.len()));
+ }
+ let due=last_submit+std::time::Duration::from_micros(pause_us);
+ std::thread::sleep(due.saturating_duration_since(Instant::now()));
+ for i in 0..pulls{
+  if pending.is_empty(){break;}
+  let depth=pending.len();let phase=last_submit.elapsed().as_micros();
+  let target=output.try_lock_pull_target().ok_or_else(||anyhow::anyhow!("probe target unavailable"))?;
+  let at=Instant::now();let result=backend.pull_picture(target.target(),prefix as u64*pts_step)?;
+  let elapsed=at.elapsed().as_micros();
+  if let Some(pts)=result{
+   let pos=pending.iter().position(|&x|x==pts).ok_or_else(||anyhow::anyhow!("isolated pull PTS not pending: {pts}"))?;
+   if last.is_some_and(|v|pts<=v){bail!("isolated pull PTS duplicate/reversed");}
+   pending.remove(pos);last=Some(pts);
+  }
+  lines.push(format!("ISO_PULL attempt={} depth={depth} phase_us={phase} output={result:?} pending_after={} call_us={elapsed}",i+1,pending.len()));
+  drop(target);
+  if i+1<pulls{std::thread::sleep(std::time::Duration::from_millis(8));}
+ }
+ lines.push(format!("ISO_RESULT prefix={prefix} pending_after={} last_output={last:?}",pending.len()));
+ Ok(lines)
+}
