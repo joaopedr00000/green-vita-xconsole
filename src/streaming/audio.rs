@@ -255,6 +255,7 @@ fn run(device:Device,decoder:NativeOpusDecoder,control:Receiver<Control>){
     crate::experimental::pin_audio();
     let mut playback=Playback::new(device,decoder);
     let mut source=crossbeam_channel::never::<AudioPacket>();
+    let mut bound=false;
     loop{
         select_biased!{
             recv(control)->command=>match command{
@@ -262,17 +263,19 @@ fn run(device:Device,decoder:NativeOpusDecoder,control:Receiver<Control>){
                     playback.reset();
                     // Discard only already stale packets from before the new binding.
                     while next.try_recv().is_ok(){}
-                    source=next;let _=ack.send(());
+                    source=next;bound=true;let _=ack.send(());
                 }
-                Ok(Control::Clear(ack))=>{source=crossbeam_channel::never();playback.reset();let _=ack.send(());}
+                Ok(Control::Clear(ack))=>{source=crossbeam_channel::never();bound=false;playback.reset();let _=ack.send(());}
                 Ok(Control::Stop)|Err(_)=>break,
             },
             recv(source)->packet=>match packet{
                 Ok(packet)=>playback.packet(packet),
-                Err(_)=>{source=crossbeam_channel::never();playback.reset();}
+                Err(_)=>{source=crossbeam_channel::never();bound=false;playback.reset();}
             },
             default(Duration::from_millis(4))=>{}
         }
-        playback.tick();
+        // The worker has no audio work before binding or after disconnect.
+        // Avoid polling SDL's device queue every 4ms in that state.
+        if bound {playback.tick();}
     }
 }

@@ -33,6 +33,7 @@ pub(crate) type DecodeResult = Result<DecodedFrame, String>;
 
 pub struct VideoDecodeWorker {
     home:bool,
+    thread:Option<std::thread::JoinHandle<()>>,
     access_units: Sender<QueuedAccessUnit>,
     commands: Sender<DecoderCommand>,
     generation: Arc<AtomicU64>,
@@ -62,7 +63,7 @@ impl VideoDecodeWorker {
         let worker_result_ready = Arc::clone(&result_ready);
         let worker_direct_output = Arc::clone(&direct_output);
 
-        std::thread::Builder::new()
+        let thread=std::thread::Builder::new()
             .name("green-vita-video-decode".to_owned())
             .spawn(move || {
                 #[cfg(target_os = "vita")]
@@ -84,6 +85,7 @@ impl VideoDecodeWorker {
 
         Ok(Self {
             home,
+            thread:Some(thread),
             access_units,
             commands,
             generation,
@@ -144,6 +146,13 @@ impl Drop for VideoDecodeWorker {
     fn drop(&mut self) {
         self.generation.fetch_add(1,Ordering::AcqRel);
         let _ = self.commands.send(DecoderCommand::Stop);
+        // Do not let an old native decoder outlive its owning RTC worker.
+        // Target acquisition is bounded and Stop has priority over queued AUs.
+        if let Some(thread)=self.thread.take(){
+            crate::diagnostics::step("video_worker_lifecycle","JOIN_BEGIN");
+            let result=thread.join();
+            crate::diagnostics::step("video_worker_lifecycle",if result.is_ok(){"JOINED"}else{"PANICKED"});
+        }
     }
 }
 

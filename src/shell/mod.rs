@@ -46,8 +46,8 @@ pub async fn run(mut app: App) -> Result<()> {
     let mut raw_joystick = joystick_subsystem.open(0).ok();
     let mut event_pump = sdl.event_pump().map_err(anyhow::Error::msg)?;
     let mut surface = VitaSurface::new(&video)?;
-    let mut audio_renderer =
-        AudioRenderer::new(&audio).context("failed to set up audio renderer")?;
+    // Do not hold an SDL audio device or a native Opus worker while idle.
+    let mut audio_renderer:Option<AudioRenderer>=None;
     let egui_ctx = egui::Context::default();
     crate::app::ui::fonts::configure(&egui_ctx);
     let start_time = Instant::now();
@@ -62,6 +62,7 @@ pub async fn run(mut app: App) -> Result<()> {
     let mut last_network_check = Instant::now();
     let mut network_was_connected = false;
     let mut backgrounded = false;
+    let mut previous_loop=Instant::now();
     let mut audio_session_output: Option<std::sync::Arc<crate::streaming::video::DirectVideoOutput>> = None;
     // A stable, noninteractive playback overlay needs only four UI updates/s.
     // All video, input, audio and backend work still runs on every loop.
@@ -72,7 +73,13 @@ pub async fn run(mut app: App) -> Result<()> {
         let loop_started_at = Instant::now();
         let mut egui_events = Vec::new();
         let mut direct_commands = Vec::new();
-        let mut interrupted = false;
+        // Some Vita suspend paths resume without a reliable SDL app event.
+        // A long loop gap is a conservative fallback, not proof of suspension.
+        let gap=loop_started_at.saturating_duration_since(previous_loop);
+        previous_loop=loop_started_at;
+        let mut lifecycle_interrupt=!backgrounded&&gap>=Duration::from_secs(3);
+        if lifecycle_interrupt{crate::diagnostics::step("vita_lifecycle","LONG_LOOP_GAP");}
+        let mut interrupted = lifecycle_interrupt;
         if app.title_search_requested && !vita_ime_active {
             app.title_search_requested = false;
             vita_ime_pending = None;
@@ -82,10 +89,22 @@ pub async fn run(mut app: App) -> Result<()> {
 
         for event in event_pump.poll_iter() {
             match &event {
-                Event::AppWillEnterBackground { .. } | Event::AppDidEnterBackground { .. } => { backgrounded = true; interrupted = true; },
-                Event::AppWillEnterForeground { .. } | Event::AppDidEnterForeground { .. } => { backgrounded = false; interrupted = true; },
+                Event::AppWillEnterBackground { .. } | Event::AppDidEnterBackground { .. } => {
+                    if !backgrounded{crate::diagnostics::step("vita_lifecycle","BACKGROUND");lifecycle_interrupt=true;interrupted=true;}
+                    backgrounded=true;
+                    continue;
+                },
+                Event::AppWillEnterForeground { .. } | Event::AppDidEnterForeground { .. } => {
+                    if backgrounded || matches!(&event,Event::AppDidEnterForeground{..}){
+                        crate::diagnostics::step("vita_lifecycle","FOREGROUND");
+                        lifecycle_interrupt=true;interrupted=true;
+                    }
+                    backgrounded=false;
+                    continue;
+                },
                 _ => {}
             }
+            if backgrounded||lifecycle_interrupt{continue;}
             rear_touch_buttons.handle_event(&event);
             let ime_owned_event = vita_ime_active;
             if ime_owned_event {
@@ -161,7 +180,7 @@ pub async fn run(mut app: App) -> Result<()> {
             }
         }
 
-        if last_network_check.elapsed() >= Duration::from_millis(500) {
+        if !backgrounded && last_network_check.elapsed() >= Duration::from_millis(500) {
             last_network_check = Instant::now();
             if let Some(connected) = network_connected() {
                 if network_was_connected && !connected { interrupted = true; }
@@ -174,9 +193,25 @@ pub async fn run(mut app: App) -> Result<()> {
             crate::native_input::disable();
             rear_touch_buttons = RearTouchButtons::default();
             back_hold_since = None;
-            audio_renderer.clear_session();
+            // Close the audio worker/device, not just its packet queue.
+            if audio_renderer.is_some(){crate::diagnostics::step("vita_lifecycle","AUDIO_CLOSE_BEGIN");}
+            drop(audio_renderer.take());
+            crate::diagnostics::step("vita_lifecycle","AUDIO_CLOSED");
+            // Retire targets before a new session can acquire them. This waits
+            // for any in-flight native write to finish.
+            surface.prepare_video_output(None)?;
+            audio_session_output=None;
+            held_direction=None;
+            if lifecycle_interrupt{
+                if vita_ime_active{video.text_input().stop();}
+                vita_ime_active=false;vita_ime_pending=None;
+                egui_events.clear();
+                egui_events.push(egui::Event::PointerGone);
+                crate::diagnostics::step("vita_lifecycle","STREAM_TEARDOWN_BEGIN");
+            }
             crate::diagnostics::step("session_lifecycle", "INTERRUPTED");
             app.interrupt_stream().await?;
+            if lifecycle_interrupt{crate::diagnostics::step("vita_lifecycle","STREAM_TEARDOWN_END");}
             direct_commands.clear();
         }
         if backgrounded {
@@ -264,7 +299,18 @@ pub async fn run(mut app: App) -> Result<()> {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a,b),
             (None,None) => true, _ => false,
         };
-        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark(); }
+        if !same {
+            // Always retire the previous device before creating a replacement.
+            drop(audio_renderer.take());
+            if let Some(s)=app.state.streaming(){
+                crate::diagnostics::step("vita_lifecycle","AUDIO_OPEN_BEGIN");
+                let mut renderer=AudioRenderer::new(&audio).context("failed to set up audio renderer")?;
+                renderer.bind_session(s.audio_receiver());
+                audio_renderer=Some(renderer);
+                crate::diagnostics::step("vita_lifecycle","AUDIO_OPENED");
+            }
+            overlay_cache=None;last_present=Instant::now();surface.reset_benchmark();
+        }
         audio_session_output = output;
         let native_config = match &app.state {
             AppState::Streaming(s) if !s.paused => s.native_config(&app.settings),
