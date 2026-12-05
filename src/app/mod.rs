@@ -133,6 +133,17 @@ impl App {
 }
 
 impl App{
- pub(crate) fn update_idle(&self)->bool{match &self.state{AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}=>true,AppState::Settings{return_to,..}=>matches!(return_to.as_ref(),AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}),_=>false}}
+ // Installation is separate from browsing update settings and checking releases.
+ // No installation while starting, connecting or keeping a stream alive.
+ pub(crate) fn update_idle(&self)->bool{
+  fn safe(state:&AppState)->bool{match state{
+   AppState::ModeSelect{..}|AppState::TitleList{..}|AppState::ConsoleList{..}
+   |AppState::LoadingTitles(_)|AppState::LoadingConsoles(_)|AppState::LanguageSelect{..}
+   |AppState::Error{..}=>true,
+   AppState::Settings{return_to,..}=>safe(return_to),
+   _=>false,
+  }}
+  safe(&self.state)
+ }
  pub(crate) fn tick_update(&mut self){use crate::updates::Phase;if !self.update_idle(){return;}match self.updater.report().phase{Phase::Available if self.settings.update_automatic=>self.updater.download(),Phase::Ready=>{if self.updater.cancelled(){self.updater.cancel_ready();}else{crate::update_install::request();}},_=>{}}}
 }

@@ -167,6 +167,8 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     };
                     ui.colored_label(theme.accent,format!("{label} {}",r.tag));
                     if !r.detail.is_empty(){ui.small(&r.detail);}
+                    if !app.update_idle(){ui.colored_label(egui::Color32::YELLOW,if pt{"Encerre a transmissão ou conexão para instalar. Canal e busca continuam disponíveis."}else{"End the stream or connection to install. Channel and check remain available."});}
+                    if crate::update_install::blocked(){ui.colored_label(egui::Color32::YELLOW,if pt{"Instalação direta bloqueada por uma transação anterior. A busca funciona; reinstale o VPK oficial se necessário."}else{"Direct install blocked by a previous transaction. Checks still work; reinstall the official VPK if necessary."});}
                     if !r.notes.is_empty()&&matches!(r.phase,crate::updates::Phase::Available|crate::updates::Phase::Manual){ui.collapsing(if pt{"Notas da versão"}else{"Release notes"},|ui|{ui.small(&r.notes);});}
                     ui.small(if pt{"Instalação fora do jogo. Não desligue durante o reinício."}else{"Installs outside gameplay. Do not power off during restart."});
                 }
@@ -178,7 +180,10 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     let button=egui::Button::new(egui::RichText::new(label).size(16.0).color(if active{egui::Color32::WHITE}else{theme.text_bright})).fill(if active{theme.accent}else{egui::Color32::from_rgb(37,41,37)});
                     let response=ui.add_sized(egui::vec2(ui.available_width(),34.0),button);
                     if active&&changed{response.scroll_to_me(Some(egui::Align::Center));}
-                    if response.clicked(){commands.push(Command::SelectRow(index).into());}
+                    if response.clicked(){
+                        // Keep touch and controller on exactly the same activation path.
+                        commands.push(Command::SelectRow(index).into());
+                    }
                     if let SettingsRow::VideoQuality(v)=row{ui.small(video_quality_description(*v,pt));}
                 }
                 if app.settings_category==0{ui.small(host_text(&i18n,"settings-cloud-host",&app.service.api.config.cloud.host));ui.small(host_text(&i18n,"settings-home-host",&app.service.api.config.home.host));}
@@ -393,10 +398,30 @@ impl App {
                 self.settings.set_front_touch_stick_clicks(title_id,enabled);
                 self.settings.save();
             }
-            Command::UpdateChannel=>{if self.update_idle()&&!self.updater.checking()&&!self.updater.busy(){self.settings.update_beta=!self.settings.update_beta;self.settings.save();self.updater.check(self.settings.update_beta);}}
-            Command::UpdateAuto=>{if self.update_idle()&&!self.updater.busy(){self.settings.update_automatic=!self.settings.update_automatic;self.settings.save();}}
-            Command::CheckUpdate=>{if self.update_idle(){self.updater.check(self.settings.update_beta);}}
-            Command::DownloadUpdate=>{if self.update_idle(){self.updater.download();}}
+            Command::UpdateChannel=>{
+                if !self.updater.busy(){
+                    self.settings.update_beta=!self.settings.update_beta;
+                    self.settings.save();
+                    crate::diagnostics::step("updater_channel",if self.settings.update_beta{"BETA"}else{"STABLE"});
+                    self.updater.check(self.settings.update_beta);
+                }
+            }
+            Command::UpdateAuto=>{
+                if !self.updater.busy(){
+                    self.settings.update_automatic=!self.settings.update_automatic;
+                    self.settings.save();
+                    crate::diagnostics::step("updater_automatic",if self.settings.update_automatic{"ENABLED"}else{"DISABLED"});
+                }
+            }
+            Command::CheckUpdate=>{
+                crate::diagnostics::step("updater_button","CHECK");
+                self.updater.check(self.settings.update_beta);
+            }
+            Command::DownloadUpdate=>{
+                crate::diagnostics::step("updater_button","DOWNLOAD");
+                if self.update_idle(){self.updater.download();}
+                else{self.updater.notice("Finish the active stream or connection before installing.");}
+            }
             Command::CancelUpdate=>self.updater.cancel(),
             Command::SetCloudRegion(region) => {
                 let allowed = region.as_ref().is_none_or(|host| self.service.api.config.cloud

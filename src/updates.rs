@@ -12,7 +12,7 @@ pub(crate) enum Phase{Idle,Checking,Current,Available,Downloading,Preparing,Read
 pub(crate) struct Report{pub phase:Phase,pub tag:String,pub notes:String,pub progress:u8,pub detail:String,pub size:u64}
 impl Default for Report{fn default()->Self{Self{phase:Phase::Idle,tag:String::new(),notes:String::new(),progress:0,detail:String::new(),size:0}}}
 #[derive(Clone)]
-pub(crate) struct Updater{state:Arc<Mutex<Report>>,cancel:Arc<AtomicBool>}
+pub(crate) struct Updater{state:Arc<Mutex<Report>>,cancel:Arc<AtomicBool>,check_task:Arc<Mutex<Option<tokio::task::AbortHandle>>>}
 fn client()->Result<reqwest::Client>{Ok(reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(300))
  .redirect(reqwest::redirect::Policy::custom(|a|{let u=a.url();if a.previous().len()>=5||u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.port_or_known_default()!=Some(443)||!matches!(u.host_str(),Some("github.com"|"api.github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com")){a.error("update redirect rejected")}else{a.follow()}})).user_agent("GreenVita-Updater/2").build()?)}
 async fn small(c:&reqwest::Client,url:&str,max:usize)->Result<Vec<u8>>{
@@ -34,21 +34,44 @@ fn candidate(data:&serde_json::Value,beta:bool)->Option<Report>{
  }best.map(|(_,r)|r)
 }
 impl Updater{
- pub(crate) fn new()->Self{let mut r=Report::default();if install::blocked(){r.phase=Phase::Error;r.detail="Previous update requires attention. Reinstall official VPK with VitaShell if necessary.".into();}Self{state:Arc::new(Mutex::new(r)),cancel:Arc::new(AtomicBool::new(false))}}
+ pub(crate) fn new()->Self{let mut r=Report::default();if install::blocked(){r.phase=Phase::Error;r.detail="Previous update requires attention. Reinstall official VPK with VitaShell if necessary.".into();}Self{state:Arc::new(Mutex::new(r)),cancel:Arc::new(AtomicBool::new(false)),check_task:Arc::new(Mutex::new(None))}}
  pub(crate) fn report(&self)->Report{self.state.lock().map(|r|r.clone()).unwrap_or_default()}
  fn set(&self,r:Report){if let Ok(mut s)=self.state.lock(){*s=r;}}
  fn change(&self,phase:Phase,detail:&str){if let Ok(mut s)=self.state.lock(){s.phase=phase;s.detail=detail.into();}}
  pub(crate) fn busy(&self)->bool{matches!(self.report().phase,Phase::Downloading|Phase::Preparing|Phase::Ready)}
  pub(crate) fn checking(&self)->bool{self.report().phase==Phase::Checking}
+ pub(crate) fn notice(&self,detail:&str){if let Ok(mut s)=self.state.lock(){s.detail=detail.into();}}
  pub(crate) fn check(&self,beta:bool){
-  if self.busy()||self.checking()||install::blocked(){return;}
-  self.set(Report{phase:Phase::Checking,..Report::default()});let u=self.clone();
-  tokio::spawn(async move{let result=async{let c=client()?;let raw=small(&c,API,2*1024*1024).await?;let data:serde_json::Value=serde_json::from_slice(&raw)?;ensure!(data.is_array(),"invalid release list");Ok::<_,anyhow::Error>(candidate(&data,beta))}.await;
-  match result{Ok(Some(r))=>u.set(r),Ok(None)=>u.change(Phase::Current,""),Err(_)=>u.change(Phase::Error,"Could not check official GitHub releases. Try again.")}});
+  if self.busy(){self.notice("An installation is already in progress.");return;}
+  // Settings and metadata lookup remain usable even when the local installer
+  // has blocked a previous transaction. Only download/install checks blocked().
+  // On the single-thread UI runtime, abort the old lookup before spawning the
+  // new one. A stale stable lookup cannot replace a new beta result.
+  if let Ok(mut task)=self.check_task.lock(){if let Some(old)=task.take(){old.abort();}}
+  self.set(Report{phase:Phase::Checking,detail:if beta{"Checking beta and stable releases..."}else{"Checking stable releases..."}.into(),..Report::default()});
+  crate::diagnostics::step("updater_check",if beta{"BETA_BEGIN"}else{"STABLE_BEGIN"});
+  let u=self.clone();
+  let task=tokio::spawn(async move{
+   let result=tokio::time::timeout(Duration::from_secs(20),async{
+    let c=client()?;let raw=small(&c,API,2*1024*1024).await?;
+    let data:serde_json::Value=serde_json::from_slice(&raw)?;
+    ensure!(data.is_array(),"invalid release list");
+    Ok::<_,anyhow::Error>(candidate(&data,beta))
+   }).await;
+   match result{
+    Ok(Ok(Some(r)))=>{crate::diagnostics::step("updater_check",if r.phase==Phase::Available{"AVAILABLE"}else{"MANUAL_REQUIRED"});u.set(r);}
+    Ok(Ok(None))=>{crate::diagnostics::step("updater_check","NO_NEWER_RELEASE");u.change(Phase::Current,if beta{"No newer compatible beta or stable release."}else{"No newer stable release. Enable Beta for release candidates."});}
+    Ok(Err(e))=>{let reason=crate::diagnostics::error_code(&format!("{e:#}"));crate::diagnostics::step("updater_check",reason);u.change(Phase::Error,&format!("GitHub release check failed ({reason}). Retry Check for updates."));}
+    Err(_)=>{crate::diagnostics::step("updater_check","TIMEOUT");u.change(Phase::Error,"GitHub release check timed out (20s). Try again.");}
+   }
+  });
+  if let Ok(mut pending)=self.check_task.lock(){*pending=Some(task.abort_handle());}
  }
  pub(crate) fn download(&self){
-  let r=self.report();if r.phase!=Phase::Available||install::blocked(){return;}
-  self.cancel.store(false,Ordering::Release);self.change(Phase::Downloading,"");let u=self.clone();
+  let r=self.report();
+  if install::blocked(){self.notice("Direct installation blocked by a previous transaction. Use the official VPK.");return;}
+  if r.phase!=Phase::Available{self.notice(match r.phase{Phase::Checking=>"Checking releases. Download is available after the check.",Phase::Manual=>"This release requires manual VPK installation.",Phase::Current=>"No newer release on the selected channel.",_=>"Check for updates before downloading."});return;}
+  self.cancel.store(false,Ordering::Release);self.change(Phase::Downloading,"Downloading verified official update package.");crate::diagnostics::step("updater_install","DOWNLOAD_BEGIN");let u=self.clone();
   tokio::spawn(async move{
    let result=async{
     let c=client()?;let url=format!("{BASE}/{}",r.tag);let raw=small(&c,&format!("{url}/{ASSET}.sha256"),4096).await?;let expected=pkg::checksum(&raw,ASSET)?;
@@ -61,10 +84,10 @@ impl Updater{
     let tag=r.tag.clone();let flag=u.cancel.clone();tokio::task::spawn_blocking(move||install::prepare(&tag,&flag)).await??;
     if u.cancelled(){install::cancel_ready()?;anyhow::bail!("cancelled");}Ok::<_,anyhow::Error>(())
    }.await;
-   match result{Ok(())=>u.change(Phase::Ready,"Verified. Restarting to install."),Err(e)=>{install::abort_stage();if u.cancelled(){u.change(Phase::Cancelled,"Update cancelled.");}else if e.to_string().contains("manual VPK required"){u.change(Phase::Manual,"Resources differ. Install full official VPK with VitaShell.");}else{u.change(Phase::Error,&format!("Update failed: {}",e.to_string().chars().take(180).collect::<String>()));}}}
+   match result{Ok(())=>{crate::diagnostics::step("updater_install","PACKAGE_VERIFIED_READY");u.change(Phase::Ready,"Verified. Restarting to install.");},Err(e)=>{crate::diagnostics::step("updater_install",crate::diagnostics::error_code(&format!("{e:#}")));install::abort_stage();if u.cancelled(){u.change(Phase::Cancelled,"Update cancelled.");}else if e.to_string().contains("manual VPK required"){u.change(Phase::Manual,"Resources differ. Install full official VPK with VitaShell.");}else{u.change(Phase::Error,&format!("Update failed: {}",e.to_string().chars().take(180).collect::<String>()));}}}
   });
  }
- pub(crate) fn cancel(&self){if self.busy(){self.cancel.store(true,Ordering::Release);}}
+ pub(crate) fn cancel(&self){if self.busy(){self.cancel.store(true,Ordering::Release);self.notice("Cancelling update safely...");crate::diagnostics::step("updater_install","CANCEL_REQUESTED");}}
  pub(crate) fn cancelled(&self)->bool{self.cancel.load(Ordering::Acquire)}
  pub(crate) fn cancel_ready(&self){match install::cancel_ready(){Ok(())=>self.change(Phase::Cancelled,"Update cancelled."),Err(_)=>self.change(Phase::Error,"Could not cancel staged update; reopen app to recover.")}}
 }
