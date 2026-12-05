@@ -1,4 +1,4 @@
-//! B425: offline production-decoder replay, separate from live GreenVita.
+//! B428: offline production-decoder replay, separate from live GreenVita.
 mod fixture;
 mod report;
 use report::Report;
@@ -6,14 +6,14 @@ use anyhow::{Result,Context,bail};
 use sdl2::{event::Event,controller::Button,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
 use std::{fs::OpenOptions,io::Write,sync::{Arc,atomic::Ordering::Relaxed},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use crate::{settings::VideoQuality as Q,streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,VideoTextureTarget},shell::egui_painter::SdlEguiPainter};
-const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-floor425-lab";
+const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-final428-lab";
 fn flush(r:&mut Report)->Result<()>{r.flush()?;Ok(())}
 fn us(d:Duration)->u64{d.as_micros() as u64}
 fn abort(e:&mut sdl2::EventPump)->bool{e.poll_iter().any(|v|matches!(v,Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Escape),..}))}
-fn screen(c:&mut Canvas<Window>,title:&str,detail:&str)->Result<()>{
- let ctx=egui::Context::default();let mut p=SdlEguiPainter::default();
+fn screen(c:&mut Canvas<Window>,hud:&mut Hud,title:&str,detail:&str)->Result<()>{
+ let ctx=&hud.ctx;let p=&mut hud.painter;
  let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,544.))),..Default::default()},|ctx|{
-  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FLOOR LAB B425").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
+  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FINAL LAB B428").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
  });
  let prim=ctx.tessellate(out.shapes,out.pixels_per_point);c.set_draw_color(Color::RGB(10,18,23));c.clear();p.prepare(c,[W,H],out.pixels_per_point,&prim,&out.textures_delta)?;p.draw_prepared(c,&out.textures_delta)?;c.present();Ok(())
 }
@@ -23,6 +23,14 @@ const BASE:Profile=p("baseline",0,2000,0);
 const RECOVERY:Profile=p("backlog_recovery",4,2000,0);
 const RECOVERY_FAST:Profile=p("backlog_recovery_45",5,2000,0);
 const RECOVERY_MILD:Profile=p("backlog_recovery_75",6,2000,0);
+const B426:Profile=p("b426_30_only",7,2000,0);
+const Q8:Profile=p("queue8_60",8,2000,0);
+const Q8_FAST:Profile=p("queue8_recovery60",9,2000,0);
+const Q10_FAST:Profile=p("queue10_recovery60",10,2000,0);
+const Q6_30:Profile=p("queue6_b426_30",11,2000,0);
+const FAST_30:Profile=p("recovery45_30",12,2000,0);
+const EARLY:Profile=p("early_present",13,2000,0);
+const STABLE:Profile=Profile{name:"stable_bgr565",quality:Q::Stable,..BASE};
 struct Hud{ctx:egui::Context,painter:SdlEguiPainter}
 impl Hud{
  fn new()->Self{Self{ctx:egui::Context::default(),painter:SdlEguiPainter::default()}}
@@ -65,10 +73,10 @@ fn memory(r:&mut Report)->Result<()>{
  Ok(())
 }
 fn retire(c:&mut Canvas<Window>){c.set_draw_color(Color::BLACK);c.clear();c.present();std::thread::sleep(Duration::from_millis(70));}
-fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,home:bool,hud:&mut Hud,idx:usize,count:usize)->Result<Score>{
+fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,loss:bool,home:bool,hud:&mut Hud,idx:usize,count:usize)->Result<Score>{
  use crate::floor_policy as cfg;
  cfg::configure(profile.mode,profile.fast,profile.slow);
- let source:&[u8]=match (fps,burst){(60,false)=>include_bytes!("../../lab-fixtures/single.aupack"),(30,false)=>include_bytes!("../../lab-fixtures/vui30.aupack"),(60,true)=>include_bytes!("../../lab-fixtures/network60.aupack"),_=>include_bytes!("../../lab-fixtures/network30.aupack")};
+ let source:&[u8]=match (fps,burst||loss){(60,false)=>include_bytes!("../../lab-fixtures/single.aupack"),(30,false)=>include_bytes!("../../lab-fixtures/vui30.aupack"),(60,true)=>include_bytes!("../../lab-fixtures/network60.aupack"),_=>include_bytes!("../../lab-fixtures/network30.aupack")};
  let fix=fixture::parse(source).map_err(anyhow::Error::msg)?;
  let masks:Vec<u32>=fix.aus.iter().map(|a|mask(a)).collect();
  let mut res=allocate(c,profile.quality)?;
@@ -77,32 +85,42 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let start=Instant::now()+Duration::from_millis(100);let warm=if seconds<=30{5u64}else{10u64};let warm_at=start+Duration::from_secs(warm);let end=start+Duration::from_secs(seconds);
  let n=seconds*fps;let expected=(seconds-warm)*fps;
  let period=if fps==60{16667}else{33333};let step=if fps==60{1500}else{3000};
- let gate=if fps==60{10000}else{12000};
+ let gate=if profile.mode==13{if fps==60{6000}else{8000}}else if fps==60{10000}else{12000};
  let(mut next,mut accepted,mut rejects,mut skipped,mut errors,mut unmatched,mut presented,mut stalls)=(0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64);
  let(mut waiting,mut last_present,mut last_measured)=(false,None::<Instant>,None::<Instant>);
+ let mut injected=0u64;let mut recovered=0u64;let mut lost_at=None::<Instant>;let mut recovery_time=Hist::new();let mut peak_pending=0usize;
  let(mut total,mut age,mut queue,mut claim,mut gap,mut schedule)=(Hist::new(),Hist::new(),Hist::new(),Hist::new(),Hist::new(),Hist::new());
  let due=|i:u64|{let mut t=i*1_000_000/fps;if burst{let cycle=i%(fps*10);if cycle>=fps*5&&cycle<fps*5+fps/8{t=t.max((i-cycle+fps*5)*1_000_000/fps+120_000);}}start+Duration::from_micros(t)};
  let mut next_progress=start+Duration::from_secs(if seconds<=30{5}else{15});
  let mut next_hud=start;let mut last_sync=0u64;let mut sync_seen=0u64;let mut last_loop=Instant::now();let mut max_loop_gap=0u64;let mut hud_cost=Hist::new();let mut sync_cost=Hist::new();
- hud.update(c,&format!("B425 | CASE {idx}/{count} | {} | {fps} FPS",profile.name),"Starting...",0.)?;
+ hud.update(c,&format!("B428 | CASE {idx}/{count} | {} | {fps} FPS",profile.name),"Starting...",0.)?;
  let mut interrupted=false;
  while Instant::now()<end+Duration::from_millis(350){
   if abort(e){interrupted=true;break;}
   let loop_gap=us(last_loop.elapsed());last_loop=Instant::now();max_loop_gap=max_loop_gap.max(loop_gap);
-  if Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B425 | CASE {idx}/{count} | {} | {fps} FPS",profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
+  if Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B428 | CASE {idx}/{count} | {} | {fps} FPS",profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
   if next<n&&Instant::now()>=due(next){
    let i=(next%fix.aus.len()as u64)as usize;let m=masks[i];let idr=m&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8));
+   peak_pending=peak_pending.max(worker.pending_count());
    if worker.reference_loss_pending(){worker.begin_resync();waiting=true;}
-   if waiting&&!idr{skipped+=1;}else{
+   // A controlled, intentionally lost non-IDR AU after warmup. Never pass
+   // dependent pictures through a known broken chain; wait for complete IDR.
+   let inject=loss&&next>=warm*fps&&next%(fps*10)==fps*5+1&&!idr;
+   if inject{
+    if lost_at.is_none(){lost_at=Some(Instant::now());}
+    injected+=1;worker.begin_resync();waiting=true;
+    writeln!(r,"INJECT_LOSS ordinal={next} elapsed_us={} pending={}",us(start.elapsed()),worker.pending_count())?;
+   }else if waiting&&!idr{skipped+=1;}else{
     if worker.submit_access_unit(fix.aus[i].to_vec(),Some(period),idr,((next+1)*step)as u32,m,idr.then_some((fix.w,fix.h)),period){accepted+=1;waiting=false;}else{rejects+=1;waiting=true;}
    }
    if next>=warm*fps{schedule.add(us(Instant::now().saturating_duration_since(due(next))));}
    next+=1;
   }
-  if let Ok(mut slot)=worker.latest_result.try_lock(){if matches!(slot.take(),Some(Err(_))){errors+=1;break;}}
+  if let Ok(mut slot)=worker.latest_result.try_lock(){if let Some(Err(err))=slot.take(){writeln!(r,"DECODER_ERROR elapsed_us={} pending={} reason={err}",us(start.elapsed()),worker.pending_count())?;errors+=1;break;}}
   if last_present.is_none_or(|at|us(at.elapsed())>=gate){
    if let Some(frame)=res.output.try_claim_latest(){
     let at=Instant::now();c.set_draw_color(Color::BLACK);c.clear();if let Err(err)=c.copy(&res.textures[frame.texture_index],None,None){writeln!(r,"RENDER_ERROR {err}")?;errors+=1;break;}let h=Instant::now();if let Err(err)=hud.draw(c){writeln!(r,"HUD_DRAW_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(h.elapsed()));c.present();let done=Instant::now();last_present=Some(done);
+    if frame.stages.verified{if let Some(at)=lost_at{if frame.enqueued_at>=at{recovery_time.add(us(done.saturating_duration_since(at)));recovered+=1;lost_at=None;}}}
     if frame.enqueued_at>=warm_at&&frame.enqueued_at<end{
      presented+=1;
      if frame.stages.verified{total.add(us(done.saturating_duration_since(frame.enqueued_at)));age.add(frame.stages.decoder_age_us);queue.add(frame.stages.queue_us);claim.add(us(at.saturating_duration_since(frame.decoded_at)));}else{unmatched+=1;}
@@ -120,40 +138,21 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  for (depth,bins) in tr.pull.iter().enumerate(){for (phase,b) in bins.iter().enumerate(){if b.n>0{writeln!(r,"TRACE_PULL depth={} phase_start_us={} phase_width_us=2000 calls={} pictures={} errors={} mean_call_us={} max_call_us={}",depth+1,phase*2000,b.n,b.pictures,b.errors,b.sum_us/b.n,b.max_us)?;}}}
  hud_cost.write(r,"hud_overhead")?;sync_cost.write(r,"async_sync_sampled")?;let (io,peak,done)=r.stats();writeln!(r,"ASYNC_REPORT last_completed_us={io} session_max_us={peak} completed_batches={done}")?;
  let coverage=presented*10000/expected.max(1);
- let eligible=!interrupted&&next==n&&errors==0&&pull_errors==0&&pts_errors==0&&unmatched==0&&rejects==0&&skipped==0&&stalls==0&&coverage>=9850&&total.n>0;
- writeln!(r,"CASE_RESULT name={} fps={fps} home={home} burst={burst} seconds={seconds} warmup_s={warm} expected={expected} attempted={next} accepted={accepted} rejected={rejects} skipped={skipped} presented={presented} verified={} unmatched={unmatched} errors={errors} pull_calls={pull_calls} pull_pictures={pull_pictures} pull_errors={pull_errors} stalls_250ms={stalls} coverage_bp={coverage} eligible={eligible} interrupted={interrupted}",profile.name,total.n)?;
+ let completed=!interrupted&&next==n&&errors==0&&pull_errors==0&&pts_errors==0&&unmatched==0&&total.n>0;
+ writeln!(r,"RECOVERY_METRICS injected={injected} recovered={recovered} unresolved={} peak_pending={peak_pending} synthetic_loss={loss}",lost_at.is_some())?;recovery_time.write(r,"injected_loss_to_verified_present")?;
+ let eligible=completed&&!loss&&rejects==0&&skipped==0&&stalls==0&&coverage>=9850;
+ writeln!(r,"CASE_RESULT name={} fps={fps} home={home} burst={burst} seconds={seconds} warmup_s={warm} expected={expected} attempted={next} accepted={accepted} rejected={rejects} skipped={skipped} presented={presented} verified={} unmatched={unmatched} errors={errors} pull_calls={pull_calls} pull_pictures={pull_pictures} pull_errors={pull_errors} stalls_250ms={stalls} coverage_bp={coverage} completed={completed} eligible={eligible} interrupted={interrupted}",profile.name,total.n)?;
  let (score_mean,score_p95,score_p99)=(total.mean(),total.pct(95),total.pct(99));
  for (name,h) in [("pipeline",total),("decoder_age",age),("queue",queue),("claim",claim),("interval",gap),("schedule_late",schedule)]{h.write(r,name)?;if name=="pipeline"{writeln!(r,"RANK_INPUT mean_us={} p95_us={} p99_us={}",h.mean(),h.pct(95),h.pct(99))?;}}
  memory(r)?;flush(r)?;
  if interrupted{bail!("user aborted");}
+ if !completed{bail!("invalid case: attempted={next}/{n} errors={errors} pull_errors={pull_errors} pts_errors={pts_errors} unmatched={unmatched} verified={presented}");}
  Ok(Score{profile,fps,mean:score_mean,p95:score_p95,p99:score_p99,coverage,eligible})
 }
-fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,home:bool,idx:usize,count:usize,hud:&mut Hud)->Result<Option<Score>>{
- screen(c,&format!("Case {idx}: {} / {fps} FPS",profile.name),&format!("Duration: {seconds}s | format {} | burst={burst} | home={home}",profile.quality.name()))?;
- writeln!(r,"CASE_BEGIN id={idx} profile={profile:?} fps={fps} seconds={seconds} burst={burst} home={home}")?;memory(r)?;flush(r)?;
- match run_case(c,e,r,profile,fps,seconds,burst,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{writeln!(r,"CASE_ERROR id={idx} {err:#}")?;flush(r)?;if err.to_string()=="user aborted"{Err(err)}else{Ok(None)}}}
-}
-fn isolated(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,quick:bool)->Result<()>{
- let prefixes:&[usize]=if quick{&[1,2,3,8]}else{&[1,2,3,4,8,16,32]};
- let pauses:&[u64]=if quick{&[16000,66000]}else{&[0,8000,16000,33000,66000,120000]};
- let mut idx=0;let count=prefixes.len()*pauses.len()*2*(if quick{1}else{3});
- let res=allocate(c,Q::LowLatency)?;
- for fps in [60u64,30]{let source:&[u8]=if fps==60{include_bytes!("../../lab-fixtures/single.aupack")}else{include_bytes!("../../lab-fixtures/vui30.aupack")};
-  let fix=fixture::parse(source).map_err(anyhow::Error::msg)?;
-  let spacing=1_000_000/fps;let pts=90000/fps;
-  let patterns:&[(u64,u64)]=if quick{&[(spacing,pts)]}else{&[(spacing,pts),(2000,pts),(spacing,pts*2)]};
-  for &(space,step) in patterns{for &prefix in prefixes{for &pause in pauses{
-   if abort(e){bail!("user aborted");}idx+=1;
-   screen(c,&format!("Isolated probe {idx}/{count} | {fps} FPS"),&format!("Prefix {prefix} AUs | spacing {space}us | wait {pause}us | PTS step {step}\nCircle: stop between trials"))?;
-   writeln!(r,"ISO_BEGIN trial={idx} fps={fps} prefix={prefix} spacing_us={space} pause_us={pause} pts_step={step}")?;
-   match crate::streaming::video::isolated_probe(DecoderConfig{decode_width:fix.w,decode_height:fix.h,output_width:W,output_height:H},&res.output,&fix.aus,prefix,space,pause,step,if quick{3}else{6}){
-    Ok(lines)=>for line in lines{writeln!(r,"{line}")?;},
-    Err(err)=>writeln!(r,"ISO_ERROR trial={idx} {err:#}")?,
-   }
-   if idx%4==0{flush(r)?;}
-  }}}
- }
- writeln!(r,"ISO_SUMMARY trials={idx} scope=isolated_not_live")?;flush(r)?;Ok(())
+fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,loss:bool,home:bool,idx:usize,count:usize,hud:&mut Hud)->Result<Option<Score>>{
+ screen(c,hud,&format!("Case {idx}: {} / {fps} FPS",profile.name),&format!("Duration: {seconds}s | format {} | burst={burst} | loss={loss} | home={home}",profile.quality.name()))?;
+ writeln!(r,"CASE_BEGIN id={idx} profile={profile:?} fps={fps} seconds={seconds} burst={burst} loss={loss} home={home}")?;memory(r)?;flush(r)?;
+ match run_case(c,e,r,profile,fps,seconds,burst,loss,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{writeln!(r,"CASE_ERROR id={idx} {err:#}")?;flush(r)?;Err(err)}}
 }
 pub fn run()->Result<()>{
  std::fs::create_dir_all(DIR)?;
@@ -162,32 +161,63 @@ pub fn run()->Result<()>{
  let mut e=sdl.event_pump().map_err(anyhow::Error::msg)?;
  let mut c=video.window("GreenVita Floor Lab",W,H).position_centered().build()?.into_canvas().accelerated().build().map_err(anyhow::Error::msg)?;
  c.set_logical_size(W,H).map_err(anyhow::Error::msg)?;
- screen(&mut c,"Choose test mode","CROSS / A: Quick ~5 min (10 streams + isolated probe)\nTRIANGLE / Y: Full ~30 min (32 streams + expanded probe)\nCircle: exit")?;
+ let mut hud=Hud::new();
+ screen(&mut c,&mut hud,"Choose test mode","CROSS / A: Quick ~5 min (10 stream cases)\nTRIANGLE / Y: Full ~25 min (32 stream cases)\nCircle: exit")?;
  let quick='choose:loop{for v in e.poll_iter(){match v{Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>break 'choose true,Event::ControllerButtonDown{button:Button::Y,..}=>break 'choose false,Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}=>return Ok(()),_=>{}}}std::thread::sleep(Duration::from_millis(30));};
  unsafe{sdl2::sys::SDL_DisableScreenSaver();}
  struct Awake;impl Drop for Awake{fn drop(&mut self){unsafe{sdl2::sys::SDL_EnableScreenSaver();}}}let _awake=Awake;
  let _performance=crate::experimental::PerformanceMode::engage();crate::experimental::pin_render();
  let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
- let path=format!("{DIR}/b425-{}-{stamp}.txt",if quick{"quick"}else{"full"});
+ let path=format!("{DIR}/b428-{}-{stamp}.txt",if quick{"quick"}else{"full"});
  let mut r=Report::new(OpenOptions::new().create_new(true).write(true).open(&path)?)?;
- writeln!(r,"B425 mode={} parent=c6708616062b7077487cd90c8723e9d71b1b3295 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true",if quick{"QUICK"}else{"FULL"},c.info().name)?;
+ writeln!(r,"B428 mode={} parent=f5b0236f80ecdd67dcc84151e6f04d59342fa607 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true",if quick{"QUICK"}else{"FULL"},c.info().name)?;
  unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}flush(&mut r)?;
+ // One persistent painter/context across all screens; no repeated isolated decoder allocations.
+ let count=if quick{10}else{32};let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
  let result=(||->Result<()>{
-  let count=if quick{10}else{32};let mut idx=0;let mut hud=Hud::new();
-  isolated(&mut c,&mut e,&mut r,quick)?;
   let seconds=if quick{26}else{45};
-  for fps in [60,30]{idx+=1;let _=execute(&mut c,&mut e,&mut r,BASE,fps,seconds,false,false,idx,count,&mut hud)?;}
-  for fps in [60,30]{for home in [false,true]{for profile in [BASE,RECOVERY]{idx+=1;let _=execute(&mut c,&mut e,&mut r,profile,fps,seconds,true,home,idx,count,&mut hud)?;}}}
-  if !quick{
-   for fps in [60,30]{for home in [false,true]{for profile in [BASE,RECOVERY,RECOVERY_FAST,RECOVERY_MILD]{idx+=1;let _=execute(&mut c,&mut e,&mut r,profile,fps,45,true,home,idx,count,&mut hud)?;}}}
-   for (fps,home) in [(60,false),(60,true),(30,false),(30,true)]{idx+=1;let _=execute(&mut c,&mut e,&mut r,BASE,fps,45,false,home,idx,count,&mut hud)?;}
-   for fps in [60,30]{idx+=1;let _=execute(&mut c,&mut e,&mut r,RECOVERY,fps,90,true,false,idx,count,&mut hud)?;}
+  let mut trial=|profile:Profile,fps:u64,burst:bool,loss:bool,home:bool,seconds:u64|->Result<()>{
+   attempted+=1;
+   if let Some(s)=execute(&mut c,&mut e,&mut r,profile,fps,seconds,burst,loss,home,attempted,count,&mut hud)?{
+    completed+=1;if s.eligible{strict+=1;}
+    writeln!(r,"CASE_SCORE id={attempted} profile={} fps={} mean_us={} p95_us={} p99_us={} coverage_bp={} strict_eligible={}",s.profile.name,s.fps,s.mean,s.p95,s.p99,s.coverage,s.eligible)?;flush(&mut r)?;
+   }Ok(())
+  };
+  // 2 clean controls, 8 pressure comparisons. 60 uses B422 baseline,
+  // 30 uses B426/B427 baseline before changing queue capacity.
+  trial(BASE,60,false,false,false,seconds)?;
+  trial(B426,30,false,false,false,seconds)?;
+  for home in [false,true]{
+   for p in [BASE,Q8_FAST]{trial(p,60,true,false,home,seconds)?;}
+   for p in [B426,Q6_30]{trial(p,30,true,false,home,seconds)?;}
   }
-  writeln!(r,"SUMMARY cases_attempted={idx} quick={quick} status=COMPLETE scope=offline_not_live")?;flush(&mut r)?;Ok(())
+  if !quick{
+   // 4 alternate 60FPS profiles / 4 alternate 30FPS profiles.
+   for home in [false,true]{
+    for p in [Q8,Q10_FAST]{trial(p,60,true,false,home,45)?;}
+    for p in [BASE,FAST_30]{trial(p,30,true,false,home,45)?;}
+   }
+   // 8 explicitly injected reference losses, pairwise. Not a packet-level simulation.
+   for home in [false,true]{
+    for p in [BASE,Q8_FAST]{trial(p,60,false,true,home,45)?;}
+    for p in [B426,Q6_30]{trial(p,30,false,true,home,45)?;}
+   }
+   // 4 clean presentation comparisons, BGR control and earlier present gate.
+   for fps in [60,30]{
+    trial(EARLY,fps,false,false,false,45)?;
+    trial(STABLE,fps,false,false,false,45)?;
+   }
+   // 2 longer pressure repeats.
+   trial(Q8_FAST,60,true,false,false,90)?;
+   trial(Q6_30,30,true,false,false,90)?;
+  }
+  Ok(())
  })();
+ let status=if result.is_ok()&&completed==count{"COMPLETE"}else{"INCOMPLETE"};
  if let Err(err)=&result{let _=writeln!(r,"STOP reason={err:#}");}
+ let _=writeln!(r,"SUMMARY cases_attempted={attempted} cases_completed={completed} strict_eligible={strict} planned={count} quick={quick} status={status} scope=offline_not_live");
  let write_result=r.finish();
- if let Err(err)=write_result{screen(&mut c,"Report write failed",&format!("{err}\nPartial report: {path}"))?;return Err(err.into());}
- screen(&mut c,if result.is_ok(){"Tests finished"}else{"Tests stopped"},&format!("Send report:\n{path}\nCircle to exit."))?;
+ if let Err(err)=write_result{screen(&mut c,&mut hud,"Report write failed",&format!("{err}\nPartial report: {path}"))?;return Err(err.into());}
+ screen(&mut c,&mut hud,if result.is_ok()&&completed==count{"Tests finished"}else{"Tests incomplete; send partial report"},&format!("Send report:\n{path}\nCircle to exit."))?;
  loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}Ok(())
 }

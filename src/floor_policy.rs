@@ -25,9 +25,16 @@ pub fn record_pull(depth:usize,phase:u64,elapsed:u64,picture:bool,error:bool){le
 pub fn record_lag(lag:u64){TRACE.lock().unwrap_or_else(|e|e.into_inner()).lag[lag.min(8)as usize]+=1;}
 pub fn skip(kind:u8){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());match kind{0=>t.skip_budget+=1,1=>t.skip_busy+=1,2=>t.skip_target+=1,_=>t.skip_input+=1}}
 pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)->u64{
- if matches!(mode,4|5|6)&&seq>=16&&queued>=1&&age>=period&&matches!(period,16667|33333){let pct=match mode{5=>45,6=>75,_=>60};base.min(period*pct/100)}else{base}
+ let pct=match (mode,period){(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
+ if seq>=16&&queued>=1&&age>=period{base.min(period*pct/100)}else{base}
 }
 pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{recovery_floor(base,period,seq,queued,age,MODE.load(Relaxed))}
+// Lab-only capacity controls. Baseline stays byte-for-byte equivalent
+// to the original admission limit, even though the underlying channel is 10.
+pub fn queue_limit_for(base:usize,period:u64,mode:u64)->usize{
+ match (period,mode){(16667,8|9)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
+}
+pub fn queue_limit(base:usize,period:u64)->usize{queue_limit_for(base,period,MODE.load(Relaxed))}
 pub fn forced_depth()->usize{if MODE.load(Relaxed)==3{1}else{2}}
 pub fn choose(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,mode:u64,fast:u64,slow:u64,phase:u64)->Option<(u64,bool)>{
  if mode==1{return None;}
@@ -42,4 +49,9 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
 #[cfg(test)]mod tests{use super::*;
  #[test]fn guard(){assert_eq!(choose(None,31,1,16667,Some(16667),3,4000,12000,0),None);assert_eq!(choose(None,32,1,16667,Some(16667),3,4000,12000,1000),Some((3000,true)));assert_eq!(choose(None,32,1,16667,None,3,4000,12000,0),None);assert_eq!(choose(Some((2000,false)),32,3,16667,Some(16667),1,4000,12000,0),None);}
  #[test]fn recovery_only_under_pressure(){assert_eq!(recovery_floor(15000,16667,32,0,50000,4),15000);assert_eq!(recovery_floor(15000,16667,32,2,10000,4),15000);assert_eq!(recovery_floor(15000,16667,32,2,20000,4),10000);assert_eq!(recovery_floor(15000,16667,0,2,20000,4),15000);}
+}
+
+#[cfg(test)]mod b428_tests{use super::*;
+ #[test]fn bounded_queue(){assert_eq!(queue_limit_for(6,16667,0),6);assert_eq!(queue_limit_for(6,16667,8),8);assert_eq!(queue_limit_for(6,16667,9),8);assert_eq!(queue_limit_for(6,16667,10),10);assert_eq!(queue_limit_for(4,33333,11),6);assert_eq!(queue_limit_for(4,33333,9),4);assert_eq!(queue_limit_for(6,16667,11),6);}
+ #[test]fn guarded_cadence(){assert_eq!(recovery_floor(29999,33333,20,1,33333,7),19999);assert_eq!(recovery_floor(15000,16667,20,1,16667,7),15000);assert_eq!(recovery_floor(15000,16667,20,1,16667,9),10000);assert_eq!(recovery_floor(15000,16667,0,2,50000,9),15000);assert_eq!(recovery_floor(15000,16667,32,0,50000,9),15000);}
 }
