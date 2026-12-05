@@ -252,3 +252,6 @@ pub(crate) fn home_bitrate_change(before:u32,after:u32,damage:u64,pressure:bool)
 pub(crate) fn integrity_window(fast_reports:u64,fast_report_packets:u64,texture_resyncs:u64){write_record("b394_integrity_window",&format!("expedited_nack_reports={fast_reports} packets_in_expedited_reports={fast_report_packets} texture_resyncs={texture_resyncs}"));}
 
 pub(crate) fn home_damage_window(network:u64,queue:u64){write_record("home_b422_damage",&format!("network_assemblies={network} queue_rejections={queue} scope=session_cumulative"));}
+
+// Aggregate only actual scheduled wait reductions relative to B422; not photon latency.
+pub(crate) fn b426_recovery_window(home:bool,count:u64,saved:u64){write_record("b426_recovery_30",&format!("path={} period_us=33333 accelerated_waits={count} scheduled_wait_saved_us={saved} scope=scheduled_not_physical",if home{"HOME"}else{"CLOUD"}));}

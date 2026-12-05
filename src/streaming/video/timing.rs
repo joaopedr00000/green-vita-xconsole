@@ -357,3 +357,34 @@ pub(crate) fn home_b393_floor_us(period:u64,seq:u64,queued:usize,age:u64,raw:Opt
          assert_eq!(home_b422_floor_us(16667,100,0,100000,None,false),15000);
      }
  }
+
+
+// B426: B424/B425 replicated burst-recovery candidate, 30 fps only.
+// Preserve the B422 floor if it is already lower. No compressed-AU drops,
+// startup/IDR changes, queue resizing, pull changes, or 60 fps acceleration.
+pub(crate) fn b426_recovery_30_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,idr:bool)->u64{
+ if !idr&&period==33_333&&seq>=16&&queued>=1&&age>=period{
+  base.min(period*60/100)
+ }else{base}
+}
+#[cfg(test)]mod b426_tests{
+ use super::*;
+ #[test]fn bounded_30fps_candidate(){
+  assert_eq!(b426_recovery_30_floor(29_999,33_333,16,1,33_333,false),19_999);
+  assert_eq!(b426_recovery_30_floor(15_000,33_333,40,4,100_000,false),15_000);
+  assert_eq!(b426_recovery_30_floor(29_999,33_333,16,0,100_000,false),29_999);
+  assert_eq!(b426_recovery_30_floor(29_999,33_333,16,1,33_332,false),29_999);
+  assert_eq!(b426_recovery_30_floor(29_999,33_333,15,4,100_000,false),29_999);
+  assert_eq!(b426_recovery_30_floor(29_999,33_333,40,4,100_000,true),29_999);
+ }
+ #[test]fn all_other_cadences_unchanged(){
+  for p in [0,8_333,16_667,20_000,33_332,33_334,66_667]{for q in 0..7{for age in [0,16_667,33_333,100_000]{
+   for seq in [1,15,16,100]{for idr in [false,true]{
+    let b=recovery_floor_us(p,seq,q,age);
+    assert_eq!(b426_recovery_30_floor(b,p,seq,q,age,idr),b);
+    let h=home_b422_floor_us(p,seq,q,age,Some(p),idr);
+    assert_eq!(b426_recovery_30_floor(h,p,seq,q,age,idr),h);
+   }}
+  }}}
+ }
+}
