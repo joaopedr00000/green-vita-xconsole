@@ -294,6 +294,7 @@ pub struct HwVideoDecoder {
     normalize_au:bool, au_stats:AuStats,
     home_accelerated:u64,home_saved_us:u64,
     b426_cloud_count:u64,b426_cloud_saved:u64,b426_home_count:u64,b426_home_saved:u64,
+    b429_cloud_count:u64,b429_cloud_saved:u64,b429_home_count:u64,b429_home_saved:u64,
 }
 #[derive(Default)]
 struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u64,prep_us:u64,prep_max_us:u64}
@@ -302,12 +303,13 @@ impl HwVideoDecoder {
         let backend=PublicDecoder::new(config)?;
         crate::diagnostics::step("lab_decoder","PUBLIC_B406");
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
+        crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();
         crate::diagnostics::step("au_normalization",if normalize_au{"AUD_MIN2048_ENABLED"}else{"DISABLED_BY_MARKER"});
         Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0,b426_cloud_count:0,b426_cloud_saved:0,b426_home_count:0,b426_home_saved:0})
+            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0,b426_cloud_count:0,b426_cloud_saved:0,b426_home_count:0,b426_home_saved:0,b429_cloud_count:0,b429_cloud_saved:0,b429_home_count:0,b429_home_saved:0})
     }
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
@@ -317,8 +319,11 @@ impl HwVideoDecoder {
         let elapsed=at.elapsed().as_micros() as u64;
         let old=super::timing::recovery_floor_us(period,self.seq,queued,age);
         let base=old.saturating_sub(elapsed);
-        let wait=super::timing::b426_recovery_30_floor(old,period,self.seq,queued,age,idr).saturating_sub(elapsed);
-        if wait<base{self.b426_cloud_count=self.b426_cloud_count.saturating_add(1);self.b426_cloud_saved=self.b426_cloud_saved.saturating_add(base-wait);}
+        let floor30=super::timing::b426_recovery_30_floor(old,period,self.seq,queued,age,idr);
+        let wait30=floor30.saturating_sub(elapsed);
+        if wait30<base{self.b426_cloud_count=self.b426_cloud_count.saturating_add(1);self.b426_cloud_saved=self.b426_cloud_saved.saturating_add(base-wait30);}
+        let wait=super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr).saturating_sub(elapsed);
+        if wait<wait30{self.b429_cloud_count=self.b429_cloud_count.saturating_add(1);self.b429_cloud_saved=self.b429_cloud_saved.saturating_add(wait30-wait);}
         wait
     }
     pub(super) fn home_feed_wait_us(&mut self,period:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
@@ -327,8 +332,11 @@ impl HwVideoDecoder {
         let base=super::timing::recovery_floor_us(period,self.seq,queued,age).saturating_sub(elapsed);
         let old=super::timing::home_b422_floor_us(period,self.seq,queued,age,raw,idr);
         let old_wait=old.saturating_sub(elapsed);
-        let wait=super::timing::b426_recovery_30_floor(old,period,self.seq,queued,age,idr).saturating_sub(elapsed);
-        if wait<old_wait{self.b426_home_count=self.b426_home_count.saturating_add(1);self.b426_home_saved=self.b426_home_saved.saturating_add(old_wait-wait);}
+        let floor30=super::timing::b426_recovery_30_floor(old,period,self.seq,queued,age,idr);
+        let wait30=floor30.saturating_sub(elapsed);
+        if wait30<old_wait{self.b426_home_count=self.b426_home_count.saturating_add(1);self.b426_home_saved=self.b426_home_saved.saturating_add(old_wait-wait30);}
+        let wait=super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr).saturating_sub(elapsed);
+        if wait<wait30{self.b429_home_count=self.b429_home_count.saturating_add(1);self.b429_home_saved=self.b429_home_saved.saturating_add(wait30-wait);}
         if wait<base{self.home_accelerated=self.home_accelerated.saturating_add(1);self.home_saved_us=self.home_saved_us.saturating_add(base-wait);}
         wait
     }
@@ -434,6 +442,8 @@ impl HwVideoDecoder {
             if self.home_accelerated>0{crate::diagnostics::home_catchup_window(feed_period_us,self.home_accelerated,self.home_saved_us);self.home_accelerated=0;self.home_saved_us=0;}
             if self.b426_cloud_count>0{crate::diagnostics::b426_recovery_window(false,self.b426_cloud_count,self.b426_cloud_saved);self.b426_cloud_count=0;self.b426_cloud_saved=0;}
             if self.b426_home_count>0{crate::diagnostics::b426_recovery_window(true,self.b426_home_count,self.b426_home_saved);self.b426_home_count=0;self.b426_home_saved=0;}
+            if self.b429_cloud_count>0{crate::diagnostics::b429_recovery_window(false,self.b429_cloud_count,self.b429_cloud_saved);self.b429_cloud_count=0;self.b429_cloud_saved=0;}
+            if self.b429_home_count>0{crate::diagnostics::b429_recovery_window(true,self.b429_home_count,self.b429_home_saved);self.b429_home_count=0;self.b429_home_saved=0;}
             let ps=&self.pull_stats;
             crate::diagnostics::decoder_pull_window(ps,self.pending.len());
             self.pull_stats=Default::default();

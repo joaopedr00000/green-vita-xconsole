@@ -10,7 +10,7 @@ use std::time::Instant;
 
 // Faster streams arrive in larger bursts. Keep the normal 30 fps limit small, but
 // allow enough room for roughly 100 ms of compressed video near the observed 55 fps.
-const MAX_PENDING_ACCESS_UNITS: usize = 6;
+const MAX_PENDING_ACCESS_UNITS: usize = 8; // B429: bounded 60fps burst headroom
 
 struct QueuedAccessUnit {
     data: Vec<u8>,
@@ -103,6 +103,7 @@ impl VideoDecodeWorker {
         let generation=self.generation.load(Ordering::Acquire);
         let primed=self.primed_generation.load(Ordering::Acquire)==generation;
         let pending_limit=super::timing::queue_limit(Some(feed_period_us),primed,clean_idr).max(if source_frame_duration_us.is_some_and(|p|(13_000..=20_000).contains(&p)){6}else{4});
+        let pending_limit=super::timing::b429_queue_limit(pending_limit,feed_period_us).min(MAX_PENDING_ACCESS_UNITS);
         if self.access_units.len() >= pending_limit {
             metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
             return false;

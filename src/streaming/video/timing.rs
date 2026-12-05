@@ -388,3 +388,29 @@ pub(crate) fn b426_recovery_30_floor(base:u64,period:u64,seq:u64,queued:usize,ag
   }}}
  }
 }
+
+
+// B429: B428's queue8 + 60% floor candidate at nominal 60 FPS.
+// Keep all existing 30fps admission and B426 timing, IDR and startup gates.
+// Eight is capacity, not a target fill or a fixed jitter buffer.
+pub(crate) fn b429_queue_limit(base:usize,period:u64)->usize{
+ if period==16_667{base.max(8)}else{base}
+}
+pub(crate) fn b429_recovery_60_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,idr:bool)->u64{
+ if !idr&&period==16_667&&seq>=16&&queued>=1&&age>=period{
+  base.min(period*60/100)
+ }else{base}
+}
+#[cfg(test)]mod b429_tests{
+ use super::*;
+ #[test]fn queue_capacity_only_60(){assert_eq!(b429_queue_limit(6,16667),8);assert_eq!(b429_queue_limit(4,33333),4);assert_eq!(b429_queue_limit(6,0),6);assert_eq!(b429_queue_limit(6,20000),6);}
+ #[test]fn only_backlog_after_warmup_non_idr(){
+  assert_eq!(b429_recovery_60_floor(15000,16667,16,1,16667,false),10000);
+  assert_eq!(b429_recovery_60_floor(8000,16667,100,3,30000,false),8000);
+  assert_eq!(b429_recovery_60_floor(15000,16667,15,4,100000,false),15000);
+  assert_eq!(b429_recovery_60_floor(15000,16667,16,0,100000,false),15000);
+  assert_eq!(b429_recovery_60_floor(15000,16667,16,1,16666,false),15000);
+  assert_eq!(b429_recovery_60_floor(15000,16667,16,4,100000,true),15000);
+  for p in [0,8333,16666,16668,20000,33333,66667]{assert_eq!(b429_recovery_60_floor(29999,p,100,4,100000,false),29999);}
+ }
+}

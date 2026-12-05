@@ -257,3 +257,5 @@ pub(crate) fn home_damage_window(network:u64,queue:u64){write_record("home_b422_
 
 // Aggregate only actual scheduled wait reductions relative to B422; not photon latency.
 pub(crate) fn b426_recovery_window(home:bool,count:u64,saved:u64){write_record("b426_recovery_30",&format!("path={} period_us=33333 accelerated_waits={count} scheduled_wait_saved_us={saved} scope=scheduled_not_physical",if home{"HOME"}else{"CLOUD"}));}
+
+pub(crate) fn b429_recovery_window(home:bool,count:u64,saved:u64){write_record("b429_recovery_60",&format!("path={} period_us=16667 accelerated_waits={count} scheduled_wait_saved_us={saved} scope=scheduled_not_physical",if home{"HOME"}else{"CLOUD"}));}
