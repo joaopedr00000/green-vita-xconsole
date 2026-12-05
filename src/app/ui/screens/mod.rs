@@ -9,3 +9,5 @@ pub mod signing_in;
 pub mod streaming;
 pub mod title_list;
 pub mod token_setup;
+
+pub mod updating;
