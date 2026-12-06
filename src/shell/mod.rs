@@ -62,6 +62,7 @@ pub async fn run(mut app: App) -> Result<()> {
     let mut last_network_check = Instant::now();
     let mut network_was_connected = false;
     let mut backgrounded = false;
+    let mut update_ready_visible_since:Option<Instant>=None;
     let mut audio_session_output: Option<std::sync::Arc<crate::streaming::video::DirectVideoOutput>> = None;
     // A stable, noninteractive playback overlay needs only four UI updates/s.
     // All video, input, audio and backend work still runs on every loop.
@@ -169,6 +170,7 @@ pub async fn run(mut app: App) -> Result<()> {
             }
         }
         if interrupted {
+            update_ready_visible_since=None;
             performance_mode=None;
             overlay_cache=None;
             crate::native_input::disable();
@@ -180,6 +182,7 @@ pub async fn run(mut app: App) -> Result<()> {
             direct_commands.clear();
         }
         if backgrounded {
+            update_ready_visible_since=None;
             performance_mode=None;
             overlay_cache=None;
             surface.reset_benchmark();
@@ -255,7 +258,8 @@ pub async fn run(mut app: App) -> Result<()> {
 
         app.tick().await?;
         app.tick_update();
-        if crate::update_install::requested(){crate::native_input::disable();return Ok(());}
+        let update_ready_draw=app.update_idle()&&app.updater.report().phase==crate::updates::Phase::Ready&&!app.updater.cancelled();
+        if !update_ready_draw{update_ready_visible_since=None;}
         let output = app.state.streaming().map(|s| s.direct_video_output());
         let perf=output.is_some() && app.settings.lab_performance_clocks;
         if perf && performance_mode.is_none(){performance_mode=Some(crate::experimental::PerformanceMode::engage());}
@@ -347,6 +351,18 @@ pub async fn run(mut app: App) -> Result<()> {
             surface.paint_egui(&textures_delta)?;
             crate::update_install::confirm_display();
             last_present=Instant::now();
+            if update_ready_draw&&app.update_idle()&&app.updater.report().phase==crate::updates::Phase::Ready&&!app.updater.cancelled(){
+                let since=update_ready_visible_since.get_or_insert_with(||{
+                    crate::diagnostics::step("updater_ui","RESTART_SCREEN_PRESENTED");
+                    Instant::now()
+                });
+                if since.elapsed()>=Duration::from_millis(700){
+                    crate::diagnostics::step("updater_ui","RESTART_HANDOFF");
+                    crate::update_install::request();
+                    crate::native_input::disable();
+                    return Ok(());
+                }
+            }else{update_ready_visible_since=None;}
         }else{
             // Cached overlay + no new picture: no redundant swap. Backend,
             // audio, events and input servicing are still on their usual loop.

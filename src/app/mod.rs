@@ -145,5 +145,5 @@ impl App{
   }}
   safe(&self.state)
  }
- pub(crate) fn tick_update(&mut self){use crate::updates::Phase;if !self.update_idle(){return;}match self.updater.report().phase{Phase::Available if self.settings.update_automatic=>self.updater.download(),Phase::Ready=>{if self.updater.cancelled(){self.updater.cancel_ready();}else{crate::update_install::request();}},_=>{}}}
+ pub(crate) fn tick_update(&mut self){use crate::updates::Phase;if !self.update_idle(){return;}match self.updater.report().phase{Phase::Available if self.settings.update_automatic=>self.updater.download(),Phase::Ready=>{if self.updater.cancelled(){self.updater.cancel_ready();}},_=>{}}}
 }
