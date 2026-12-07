@@ -45,11 +45,17 @@
  impl CodecMemory{
   fn allocate(size:u32)->Result<Self>{
    ensure!(size>0&&size<=MAX_BYTES,"invalid internal codec memory size {size}");
-   let block=CdramBlock::allocate_with_alignments("gv_api_lab_codec",size,1024*1024,1024*1024)?;
+   // Physically contiguous memory, 1 MiB allocation granularity.
+   // Mapping via the undocumented CodecEngine API is a separate test:
+   // successful allocation alone does not prove mapping compatibility.
+   let block=CdramBlock::allocate_phycont("gv_api_lab_codec",size)
+    .map_err(|e|anyhow::anyhow!("codec allocation requested={size} pool=PHYCONT_NC: {e:#}"))?;
+   ensure!((block.ptr as usize)%(1024*1024)==0,"codec PHYCONT base not 1MiB aligned");
+   trace::API_CODEC_BYTES.store(block.capacity()as u64,Relaxed);
    let uid=unsafe{sceCodecEngineOpenUnmapMemBlock(block.ptr.cast(),block.capacity())};
-   ensure!(uid>0,"CodecEngineOpenUnmapMemBlock: {uid:#x}");
+   ensure!(uid>0,"CodecEngineOpenUnmapMemBlock pool=PHYCONT_NC bytes={}: {uid:#x}",block.capacity());
    let va=unsafe{sceCodecEngineAllocMemoryFromUnmapMemBlock(uid,size,256*1024)};
-   if va==0{unsafe{trace::lifecycle(sceCodecEngineCloseUnmapMemBlock(uid));}anyhow::bail!("CodecEngineAllocMemoryFromUnmapMemBlock returned zero");}
+   if va==0{unsafe{trace::lifecycle(sceCodecEngineCloseUnmapMemBlock(uid));}anyhow::bail!("CodecEngineAllocMemoryFromUnmapMemBlock pool=PHYCONT_NC requested={size} returned zero");}
    trace::API_CODEC_BYTES.store(block.capacity()as u64,Relaxed);
    Ok(Self{_block:block,uid,va})
   }

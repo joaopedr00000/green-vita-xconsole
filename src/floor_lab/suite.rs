@@ -42,9 +42,9 @@ impl Suite{
  pub fn finalize(&self)->io::Result<String>{
   if self.next()?.is_some(){return Err(io::Error::other("suite not finished"));}
   // Rebuild the consolidated report from saved files, never overwrite source logs.
-  let path=self.dir.join("B436-combined.txt");
+  let path=self.dir.join("B437-combined.txt");
   let mut f=File::create(&path)?;
-  writeln!(f,"B436 ALL API SUITE planned_groups=6 planned_cases=84; COMPLETE, FAILED and INTERRUPTED are distinct.")?;
+  writeln!(f,"B437 ALL API SUITE planned_groups=6 planned_cases=84; COMPLETE, FAILED and INTERRUPTED are distinct.")?;
   for i in 0..N{f.write_all(read_small(&self.done(i))?.as_bytes())?;}
   let mut reports=Vec::new();
   for entry in fs::read_dir(&self.dir)?{let p=entry?.path();let n=p.file_name().and_then(|x|x.to_str()).unwrap_or("");if n.starts_with("api-")&&n.ends_with(".txt")&&!n.ends_with("-done.txt")&&!n.ends_with("-running.txt"){reports.push(p);}}

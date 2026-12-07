@@ -82,7 +82,7 @@ impl CdramBlock {
         let capacity=size.checked_add(0xFFFFF).ok_or_else(||anyhow::anyhow!("decoder memory size overflow"))?&!0xFFFFF;
         if capacity==0{bail!("zero decoder memory");}
         let uid=unsafe{sceKernelAllocMemBlock(c_name.as_ptr(),SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,capacity,std::ptr::null_mut())};
-        if uid<0{bail!("PHYCONT decoder allocation failed: {uid:#x}; {}",free_memory_summary());}
+        if uid<0{bail!("PHYCONT allocation {name} requested={size} rounded={capacity} failed: {uid:#x}; {}",free_memory_summary());}
         let mut base:*mut c_void=std::ptr::null_mut();
         let ret=unsafe{sceKernelGetMemBlockBase(uid,&mut base)};
         if ret<0||base.is_null(){unsafe{sceKernelFreeMemBlock(uid);};bail!("PHYCONT decoder base failed: {ret:#x}");}

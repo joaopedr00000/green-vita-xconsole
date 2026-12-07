@@ -1,7 +1,7 @@
 //! PS Vita hardware H.264 decoder (`sceVideodec`/`sceAvcdec`).
 use super::memory::{CdramBlock, release_reserved_decoder_cdram};
 use super::{DecoderConfig, VideoTextureTarget};
-use anyhow::{Result, bail};
+use anyhow::{Result, Context, bail};
 use std::os::raw::c_void;
 use vitasdk_sys::*;
 
@@ -97,25 +97,16 @@ pub struct PublicDecoder {
 
 impl PublicDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
-        // Private variants fail closed; no implicit public/PHYCONT fallback.
-        if crate::floor_policy::api()!=0{return Self::try_new(config,AVCDEC_NUM_REF_FRAMES,false);}
-        let mut last=None;
-        for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,false),(AVCDEC_NUM_REF_FRAMES,true)]{
-            match Self::try_new(config,refs,phy){
-                Ok(d)=>return Ok(d),
-                Err(e)=>{
-                    eprintln!("AVCDEC initialization refs={refs} phycont={phy}: {e:#}");
-                    crate::diagnostics::decoder_allocation_attempt(refs,phy,false,0);
-                    last=Some(e);
-                }
-            }
-        }
-        release_reserved_decoder_cdram();
-        Err(last.expect("two attempts"))
+        // B436: CDRAM was zero in every group. The public control succeeded
+        // via its PHYCONT fallback, while all five alternatives failed before
+        // decode because they were forced to CDRAM. Use one explicit physical
+        // pool for all six groups, without changing API on failure.
+        Self::try_new(config,AVCDEC_NUM_REF_FRAMES,true)
+            .context("B437 frame pool=PHYCONT_NC; no API fallback")
     }
     fn try_new(config: DecoderConfig,refs:u32,phy:bool) -> Result<Self> {
         unsafe {
-            let library = AvcdecLibrary::initialize(config.decode_width, config.decode_height,refs)?;
+            let library = AvcdecLibrary::initialize(config.decode_width, config.decode_height,refs).context("codec library initialization")?;
 
             let mut query = SceAvcdecQueryDecoderInfo {
                 horizontal: config.decode_width,
@@ -130,7 +121,7 @@ impl PublicDecoder {
             if decoder_info.frameMemSize==0||decoder_info.frameMemSize>64*1024*1024{bail!("AVCDEC invalid frame memory {}",decoder_info.frameMemSize);}
             // Match the successful B405/B406 reservation ordering.
             release_reserved_decoder_cdram();
-            let frame_memory=if phy{CdramBlock::allocate_phycont("xcloud_hw_video_phy",decoder_info.frameMemSize)?}
+            let frame_memory=if phy{CdramBlock::allocate_phycont("xcloud_hw_video_phy",decoder_info.frameMemSize).with_context(||format!("frame allocation requested={} pool=PHYCONT_NC",decoder_info.frameMemSize))?}
                 else{CdramBlock::allocate("xcloud_hw_video_frame",decoder_info.frameMemSize)?};
             let mut decoder_control = SceAvcdecCtrl {
                 handle: 0,

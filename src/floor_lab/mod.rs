@@ -1,4 +1,4 @@
-//! B436: offline production-decoder replay, separate from live GreenVita.
+//! B437: offline production-decoder replay, separate from live GreenVita.
 mod fixture;
 mod report;
 mod suite;
@@ -7,14 +7,14 @@ use anyhow::{Result,Context,bail};
 use sdl2::{event::Event,controller::Button,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
 use std::{fs::OpenOptions,io::Write,sync::{Arc,atomic::Ordering::Relaxed},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use crate::{settings::VideoQuality as Q,streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,VideoTextureTarget},shell::egui_painter::SdlEguiPainter};
-const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-api436-lab";
+const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-api437-lab";
 fn flush(r:&mut Report)->Result<()>{r.flush()?;Ok(())}
 fn us(d:Duration)->u64{d.as_micros() as u64}
 fn abort(e:&mut sdl2::EventPump)->bool{e.poll_iter().any(|v|matches!(v,Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Escape),..}))}
 fn screen(c:&mut Canvas<Window>,hud:&mut Hud,title:&str,detail:&str)->Result<()>{
  let ctx=&hud.ctx;let p=&mut hud.painter;
  let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,544.))),..Default::default()},|ctx|{
-  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FINAL LAB B436").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
+  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FINAL LAB B437").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
  });
  let prim=ctx.tessellate(out.shapes,out.pixels_per_point);c.set_draw_color(Color::RGB(10,18,23));c.clear();p.prepare(c,[W,H],out.pixels_per_point,&prim,&out.textures_delta)?;p.draw_prepared(c,&out.textures_delta)?;c.present();Ok(())
 }
@@ -97,12 +97,12 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let due=|i:u64|{let mut t=i*1_000_000/fps;if burst{let cycle=i%(fps*10);if cycle>=fps*5&&cycle<fps*5+fps/8{t=t.max((i-cycle+fps*5)*1_000_000/fps+120_000);}}start+Duration::from_micros(t)};
  let mut next_progress=start+Duration::from_secs(if seconds<=30{5}else{15});
  let mut next_hud=start;let mut last_sync=0u64;let mut sync_seen=0u64;let mut last_loop=Instant::now();let mut max_loop_gap=0u64;let mut hud_cost=Hist::new();let mut sync_cost=Hist::new();
- hud.update(c,&format!("B436 | API {}/6 | CASE {}/84 | {} | {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),"Starting...",0.)?;
+ hud.update(c,&format!("B437 | API {}/6 | CASE {}/84 | {} | {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),"Starting...",0.)?;
  let mut interrupted=false;
  while Instant::now()<end+Duration::from_millis(350){
   if abort(e){interrupted=true;break;}
   let loop_gap=us(last_loop.elapsed());last_loop=Instant::now();max_loop_gap=max_loop_gap.max(loop_gap);
-  if Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B436 | API {}/6 | CASE {}/84 | {} | {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
+  if Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B437 | API {}/6 | CASE {}/84 | {} | {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
   if next<n&&Instant::now()>=due(next){
    let i=(next%fix.aus.len()as u64)as usize;let m=masks[i];let idr=m&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8));
    peak_pending=peak_pending.max(worker.pending_count());
@@ -139,7 +139,7 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let pull_calls=cfg::PULL_CALLS.load(Relaxed);let pull_pictures=cfg::PULL_PICTURES.load(Relaxed);let pull_errors=cfg::PULL_ERRORS.load(Relaxed);
  let pts_errors=cfg::PTS_ERRORS.load(Relaxed);let tr=cfg::trace();
  let life=cfg::API_LIFECYCLE_ERRORS.load(Relaxed);
- writeln!(r,"API_TRACE api={} config_rc={:#x} mode_rc={:#x} lowdelay_rc={:#x} codec_bytes={} frame_bytes={} split_submit_n={} split_submit_us={} split_get_n={} split_get_us={} lifecycle_errors={life}",cfg::api_name(),cfg::API_CONFIG_RC.load(Relaxed),cfg::API_MODE_RC.load(Relaxed),cfg::API_LOW_RC.load(Relaxed),cfg::API_CODEC_BYTES.load(Relaxed),cfg::API_FRAME_BYTES.load(Relaxed),cfg::API_SUBMIT_N.load(Relaxed),cfg::API_SUBMIT_US.load(Relaxed),cfg::API_GET_N.load(Relaxed),cfg::API_GET_US.load(Relaxed))?;
+ writeln!(r,"API_TRACE frame_pool=PHYCONT_NC api={} config_rc={:#x} mode_rc={:#x} lowdelay_rc={:#x} codec_bytes={} frame_bytes={} split_submit_n={} split_submit_us={} split_get_n={} split_get_us={} lifecycle_errors={life}",cfg::api_name(),cfg::API_CONFIG_RC.load(Relaxed),cfg::API_MODE_RC.load(Relaxed),cfg::API_LOW_RC.load(Relaxed),cfg::API_CODEC_BYTES.load(Relaxed),cfg::API_FRAME_BYTES.load(Relaxed),cfg::API_SUBMIT_N.load(Relaxed),cfg::API_SUBMIT_US.load(Relaxed),cfg::API_GET_N.load(Relaxed),cfg::API_GET_US.load(Relaxed))?;
  writeln!(r,"TRACE_AU calls={} pictures={} errors={} mean_call_us={} max_call_us={} pts_errors={pts_errors} matched_lag_0_to_8plus={:?} skip_budget={} skip_busy={} skip_target={} skip_input={}",tr.au.n,tr.au.pictures,tr.au.errors,tr.au.sum_us/tr.au.n.max(1),tr.au.max_us,tr.lag,tr.skip_budget,tr.skip_busy,tr.skip_target,tr.skip_input)?;
  for (depth,bins) in tr.pull.iter().enumerate(){for (phase,b) in bins.iter().enumerate(){if b.n>0{writeln!(r,"TRACE_PULL depth={} phase_start_us={} phase_width_us=2000 calls={} pictures={} errors={} mean_call_us={} max_call_us={}",depth+1,phase*2000,b.n,b.pictures,b.errors,b.sum_us/b.n,b.max_us)?;}}}
  hud_cost.write(r,"hud_overhead")?;sync_cost.write(r,"async_sync_sampled")?;let (io,peak,done)=r.stats();writeln!(r,"ASYNC_REPORT last_completed_us={io} session_max_us={peak} completed_batches={done}")?;
@@ -160,9 +160,13 @@ fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Pr
  writeln!(r,"CASE_BEGIN id={idx} api={} profile={profile:?} fps={fps} seconds={seconds} burst={burst} loss={loss} home={home}",crate::floor_policy::api_name())?;memory(r)?;
  // Persist a small separate marker before any undocumented call. Outside timing.
  let mut marker=OpenOptions::new().create(true).truncate(true).write(true).open(format!("{DIR}/last-case.txt"))?;
- writeln!(marker,"B436 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
+ writeln!(marker,"B437 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
  marker.sync_all()?;drop(marker);flush(r)?;
- match run_case(c,e,r,profile,fps,seconds,burst,loss,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{writeln!(r,"CASE_ERROR id={idx} {err:#}")?;flush(r)?;Err(err)}}
+ match run_case(c,e,r,profile,fps,seconds,burst,loss,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{
+ let cfg=&crate::floor_policy::API_CONFIG_RC;
+ writeln!(r,"API_FAILURE_TRACE api={} config_rc={:#x} mode_rc={:#x} lowdelay_rc={:#x} codec_bytes={} frame_bytes={} split_submit_n={} split_get_n={} lifecycle_errors={} frame_pool=PHYCONT_NC",crate::floor_policy::api_name(),cfg.load(Relaxed),crate::floor_policy::API_MODE_RC.load(Relaxed),crate::floor_policy::API_LOW_RC.load(Relaxed),crate::floor_policy::API_CODEC_BYTES.load(Relaxed),crate::floor_policy::API_FRAME_BYTES.load(Relaxed),crate::floor_policy::API_SUBMIT_N.load(Relaxed),crate::floor_policy::API_GET_N.load(Relaxed),crate::floor_policy::API_LIFECYCLE_ERRORS.load(Relaxed))?;
+ writeln!(r,"CASE_ERROR id={idx} {err:#}")?;memory(r)?;flush(r)?;Err(err)
+}}
 }
 pub fn run()->Result<bool>{
  std::fs::create_dir_all(DIR)?;
@@ -213,7 +217,7 @@ pub fn run()->Result<bool>{
  let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
  let path=state.begin(api,stamp)?;
  let mut r=Report::new(OpenOptions::new().create_new(true).write(true).open(&path)?)?;
- writeln!(r,"B436 api={} mode={} parent=06f5cadf2dabff956ebf70d6e8e4ed8db27f2680 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
+ writeln!(r,"B437 api={} mode={} parent=06f5cadf2dabff956ebf70d6e8e4ed8db27f2680 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true frame_pool=PHYCONT_NC internal_codec_pool=PHYCONT_NC",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
  unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}flush(&mut r)?;
  // One persistent painter/context across all screens; no repeated isolated decoder allocations.
  let count=14;let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
