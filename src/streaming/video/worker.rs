@@ -185,7 +185,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B385_REFINED_30");
+    crate::diagnostics::step("decoder_pull_mode","B385_REFINED_30_B440_HOME_INTERNAL_60");
 
 
     loop {
@@ -341,7 +341,7 @@ fn decode_queued_access_unit(
     use super::timing::pull_budget;
     let period=access_unit.feed_period_us;
     let age=||access_unit.queued_at.elapsed().as_micros() as u64;
-    let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us,age())else{return;};
+    let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us,age(),access_unit.home,access_units.len())else{return;};
     if !pull_budget(period,age(),access_units.len(),delay){d.pull_skipped(probe);return;}
     let wait_started=Instant::now();
     if probe{

@@ -60,7 +60,7 @@ fn main() -> anyhow::Result<()> {
 fn run_app()->anyhow::Result<()>{
     let _app_util = safe_memory::AppUtil::initialize()?;
     diagnostics::initialize();
-    diagnostics::step("decoder_boot",if streaming::video::api_internal::enabled(){"INTERNAL_MODE80_BGR565"}else{"PUBLIC"});
+    diagnostics::step("decoder_boot",if streaming::video::api_internal::enabled(){"INTERNAL_MODE80"}else{"PUBLIC"});
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
