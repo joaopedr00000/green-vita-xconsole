@@ -25,19 +25,25 @@ pub fn record_pull(depth:usize,phase:u64,elapsed:u64,picture:bool,error:bool){le
 pub fn record_lag(lag:u64){TRACE.lock().unwrap_or_else(|e|e.into_inner()).lag[lag.min(8)as usize]+=1;}
 pub fn skip(kind:u8){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());match kind{0=>t.skip_budget+=1,1=>t.skip_busy+=1,2=>t.skip_target+=1,_=>t.skip_input+=1}}
 pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)->u64{
- let pct=match (mode,period){(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
+ let pct=match (mode,period){(1|13|14|15|16,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
  if seq>=16&&queued>=1&&age>=period{base.min(period*pct/100)}else{base}
 }
 pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{recovery_floor(base,period,seq,queued,age,MODE.load(Relaxed))}
 // Lab-only capacity controls. Baseline stays byte-for-byte equivalent
 // to the original admission limit, even though the underlying channel is 10.
 pub fn queue_limit_for(base:usize,period:u64,mode:u64)->usize{
- match (period,mode){(16667,8|9)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
+ match (period,mode){(16667,1|5|6|7|8|9|13|14|15|16)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
 }
 pub fn queue_limit(base:usize,period:u64)->usize{queue_limit_for(base,period,MODE.load(Relaxed))}
-pub fn forced_depth()->usize{if MODE.load(Relaxed)==3{1}else{2}}
+pub fn forced_depth()->usize{if matches!(MODE.load(Relaxed),3|14){1}else{2}}
 pub fn choose(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,mode:u64,fast:u64,slow:u64,phase:u64)->Option<(u64,bool)>{
  if mode==1{return None;}
+ if matches!(mode,14|15|16){
+  if seq<32{return None;}
+  let target=if mode==14{1}else{2};
+  let delay=match (period,raw){(16667,Some(13000..=20000))=>fast,(33333,Some(27000..=40000))=>slow,_=>return None};
+  return if pending==target{Some((delay,true))}else{None};
+ }
  if seq<32||!matches!(mode,2|3){return original;}
  let target=if mode==3{1}else{2};
  let offset=match (period,raw){(16667,Some(13000..=20000))=>fast,(33333,Some(27000..=40000))=>slow,_=>return original};
@@ -78,3 +84,20 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
  pub static API_FRAME_BYTES:AtomicU64=AtomicU64::new(0);
  pub fn reset_api_trace(){for a in [&API_SUBMIT_US,&API_GET_US,&API_SUBMIT_N,&API_GET_N,&API_LIFECYCLE_ERRORS,&API_CODEC_BYTES,&API_FRAME_BYTES]{a.store(0,Relaxed);}for a in [&API_MODE_RC,&API_LOW_RC,&API_CONFIG_RC]{a.store(u64::MAX,Relaxed);}}
  pub fn lifecycle(rc:i32){if rc<0{API_LIFECYCLE_ERRORS.fetch_add(1,Relaxed);}}
+
+ // Fixed delays after the ordinary get; existing worker deadline guard stays active.
+ pub fn adaptive()->bool{MODE.load(Relaxed)==16}
+ #[derive(Default)]pub struct Adaptive{next:u64,misses:u8}
+ impl Adaptive{
+  pub fn ready(&self,seq:u64)->bool{seq>=self.next}
+  pub fn observe(&mut self,seq:u64,picture:bool,us:u64){
+   if us>8500{self.misses=5;self.next=seq.saturating_add(64);}
+   else if picture{self.misses=0;self.next=seq.saturating_add(1);}
+   else{self.misses=self.misses.saturating_add(1).min(5);self.next=seq.saturating_add(2u64<<self.misses.saturating_sub(1));}
+  }
+ }
+ #[cfg(test)]mod b441_tests{use super::*;
+ #[test]fn fixed_delays_and_depth(){for d in [0,1000,2000,4000,6000,8000]{assert_eq!(choose(None,32,1,16667,Some(16667),14,d,d,4000),Some((d,true)));assert_eq!(choose(None,32,2,33333,Some(33333),15,d,d,4000),Some((d,true)));assert_eq!(choose(None,32,1,33333,Some(33333),15,d,d,4000),None);}assert_eq!(choose(None,31,2,16667,Some(16667),15,0,0,0),None);}
+ #[test]fn common_queue_and_floor(){for m in [1,5,6,9,13,14,15,16]{assert_eq!(queue_limit_for(6,16667,m),8);assert_eq!(recovery_floor(15000,16667,32,0,50000,m),15000);}assert_eq!(recovery_floor(15000,16667,32,2,20000,14),10000);}
+ #[test]fn adaptive_backoff(){let mut a=Adaptive::default();a.observe(32,false,1000);assert!(!a.ready(33));assert!(a.ready(34));a.observe(34,false,1000);assert!(!a.ready(37));assert!(a.ready(38));a.observe(38,true,1000);assert!(a.ready(39));a.observe(39,true,9000);assert!(!a.ready(102));assert!(a.ready(103));}
+ }

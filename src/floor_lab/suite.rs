@@ -1,6 +1,6 @@
 //! Durable per-process suite checkpoint. Only the isolated lab directory is touched.
 use std::{fs::{self,File,OpenOptions},io::{self,Write,Read},path::{Path,PathBuf}};
-const N:usize=6;
+const N:usize=4;
 pub struct Suite{root:PathBuf,dir:PathBuf}
 fn new_file(path:&Path,bytes:&[u8])->io::Result<()>{let mut f=OpenOptions::new().create_new(true).write(true).open(path)?;f.write_all(bytes)?;f.sync_all()}
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=24&&id.bytes().all(|b|b.is_ascii_digit())}
@@ -34,7 +34,7 @@ impl Suite{
  }
  pub fn pause(&self,i:usize)->io::Result<()>{fs::remove_file(self.running(i))}
  pub fn finish_group(&self,i:usize,status:&str,attempted:usize,completed:usize,strict:usize,reason:&str)->io::Result<()>{
-  if self.next()?!=Some(i)||!["COMPLETE","FAILED","INTERRUPTED"].contains(&status)||attempted>14||completed>attempted||strict>completed||(status=="COMPLETE"&&completed!=14){return Err(io::Error::other("invalid group transition"));}
+  if self.next()?!=Some(i)||!["COMPLETE","FAILED","INTERRUPTED"].contains(&status)||attempted>48||completed>attempted||strict>completed||(status=="COMPLETE"&&completed!=48){return Err(io::Error::other("invalid group transition"));}
   let report=read_small(&self.running(i))?;
   new_file(&self.done(i),format!("status={status} api={i} attempted={attempted} completed={completed} strict={strict} report={report} reason={:?}\n",reason.chars().take(512).collect::<String>()).as_bytes())?;
   fs::remove_file(self.running(i))?;Ok(())
@@ -42,9 +42,9 @@ impl Suite{
  pub fn finalize(&self)->io::Result<String>{
   if self.next()?.is_some(){return Err(io::Error::other("suite not finished"));}
   // Rebuild the consolidated report from saved files, never overwrite source logs.
-  let path=self.dir.join("B437-combined.txt");
+  let path=self.dir.join("B441-combined.txt");
   let mut f=File::create(&path)?;
-  writeln!(f,"B437 ALL API SUITE planned_groups=6 planned_cases=84; COMPLETE, FAILED and INTERRUPTED are distinct.")?;
+  writeln!(f,"B441 ALL API SUITE planned_groups=4 planned_cases=192; COMPLETE, FAILED and INTERRUPTED are distinct.")?;
   for i in 0..N{f.write_all(read_small(&self.done(i))?.as_bytes())?;}
   let mut reports=Vec::new();
   for entry in fs::read_dir(&self.dir)?{let p=entry?.path();let n=p.file_name().and_then(|x|x.to_str()).unwrap_or("");if n.starts_with("api-")&&n.ends_with(".txt")&&!n.ends_with("-done.txt")&&!n.ends_with("-running.txt"){reports.push(p);}}
@@ -55,5 +55,5 @@ impl Suite{
 }
 #[cfg(test)]mod tests{
  use super::*;
- #[test]fn lifecycle(){let root=std::env::temp_dir().join(format!("gv-suite-{}",std::process::id()));let _=fs::remove_dir_all(&root);let s=Suite::create(root.to_str().unwrap()).unwrap();assert_eq!(s.next().unwrap(),Some(0));let p=s.begin(0,1).unwrap();fs::write(p,"example").unwrap();let s=Suite::open(root.to_str().unwrap()).unwrap().unwrap();assert!(s.in_progress(0).unwrap());s.pause(0).unwrap();assert!(!s.in_progress(0).unwrap());for i in 0..6{let p=s.begin(i,2).unwrap();fs::write(p,"sample").unwrap();s.finish_group(i,if i==2{"FAILED"}else{"COMPLETE"},14,if i==2{1}else{14},0,"").unwrap();}assert!(s.next().unwrap().is_none());let p=s.finalize().unwrap();assert!(fs::read_to_string(p).unwrap().contains("status=FAILED"));assert!(Suite::open(root.to_str().unwrap()).unwrap().is_none());fs::remove_dir_all(root).unwrap();}
+ #[test]fn lifecycle(){let root=std::env::temp_dir().join(format!("gv-suite-{}",std::process::id()));let _=fs::remove_dir_all(&root);let s=Suite::create(root.to_str().unwrap()).unwrap();assert_eq!(s.next().unwrap(),Some(0));let p=s.begin(0,1).unwrap();fs::write(p,"example").unwrap();let s=Suite::open(root.to_str().unwrap()).unwrap().unwrap();assert!(s.in_progress(0).unwrap());s.pause(0).unwrap();assert!(!s.in_progress(0).unwrap());for i in 0..4{let p=s.begin(i,2).unwrap();fs::write(p,"sample").unwrap();s.finish_group(i,if i==2{"FAILED"}else{"COMPLETE"},48,if i==2{1}else{48},0,"").unwrap();}assert!(s.next().unwrap().is_none());let p=s.finalize().unwrap();assert!(fs::read_to_string(p).unwrap().contains("status=FAILED"));assert!(Suite::open(root.to_str().unwrap()).unwrap().is_none());fs::remove_dir_all(root).unwrap();}
 }
