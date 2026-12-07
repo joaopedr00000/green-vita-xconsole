@@ -192,7 +192,7 @@ impl PublicDecoder {
 
             let output_ptr = direct_target.ptr as *mut u8;
             let quality=direct_target.quality;
-            if internal::enabled()&&quality!=crate::settings::VideoQuality::Stable{bail!("B438 internal decoder requires BGR565");}
+            if internal::enabled()&&quality==crate::settings::VideoQuality::HighFidelity{bail!("B439 internal decoder supports BGR565 and experimental NV12 only");}
             let yuv=quality==crate::settings::VideoQuality::LowLatency;
             let bpp=quality.bytes_per_pitch_pixel();
             let output_pitch=direct_target.pitch/bpp;
@@ -213,6 +213,12 @@ impl PublicDecoder {
                 );
             }
 
+            // NV12 uses a tightly packed, even-sized Y plane followed by interleaved UV.
+            // required_bytes above already checks the complete 1.5-plane capacity.
+            let chroma=if yuv{
+                let offset=direct_target.pitch.checked_mul(self.height).ok_or_else(||anyhow::anyhow!("invalid NV12 plane offset"))?;
+                output_ptr.add(offset as usize).cast()
+            }else{std::ptr::null_mut()};
             let mut picture = SceAvcdecPicture {
                 size: size_of::<SceAvcdecPicture>() as u32,
                 frame: SceAvcdecFrame {
@@ -233,7 +239,7 @@ impl PublicDecoder {
                             reserved: [0; 14],
                         },
                     },
-                    pPicture: [output_ptr.cast(), if yuv{output_ptr.add((direct_target.pitch*self.height) as usize).cast()}else{std::ptr::null_mut()}],
+                    pPicture: [output_ptr.cast(), chroma],
                 },
                 info: std::mem::zeroed(),
             };
@@ -258,6 +264,9 @@ impl PublicDecoder {
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
             if (internal::enabled()||quality!=crate::settings::VideoQuality::Stable) && (picture.frame.framePitch!=output_pitch || picture.frame.pixelType!=pixel_type){bail!("unexpected {} video output layout",quality.name());}
+            if internal::enabled()&&yuv&&(picture.frame.pPicture[0]!=output_ptr.cast()||picture.frame.pPicture[1]!=chroma||picture.frame.frameWidth!=self.width||picture.frame.frameHeight!=self.height){
+                bail!("unexpected internal NV12 output plane pointers or dimensions");
+            }
             let output_len=required(picture.frame.framePitch).ok_or_else(||anyhow::anyhow!("invalid decoded pitch"))?;
             if output_len > output_capacity {
                 bail!(
@@ -308,7 +317,7 @@ struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u6
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
-        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B438"}else{"PUBLIC_B406"});
+        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B439"}else{"PUBLIC_B406"});
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
         crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();

@@ -144,7 +144,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
             let changed=ui.data(|d|d.get_temp::<(u8,usize)>(selection_id))!=Some(selection);
             ui.data_mut(|d|d.insert_temp(selection_id,selection));
             smooth_scroll_area(ui,"settings_category_rows",|ui|{
-                if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});ui.colored_label(egui::Color32::YELLOW,if crate::streaming::video::api_internal::enabled(){if pt{"B438 experimental: API interna ativa, BGR565 obrigatório. Outros formatos requerem Public e reinício."}else{"B438 experimental: internal API active, BGR565 required. Other formats require Public and restart."}}else{if pt{"API pública ativa. Reinicie para trocar o decoder."}else{"Public API active. Restart to change decoder."}});}
+                if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});ui.colored_label(egui::Color32::YELLOW,if crate::streaming::video::api_internal::enabled(){if pt{"B439 experimental: API interna ativa. NV12 em teste; BGR565 comprovado. RGBA8888 requer Public e reinício."}else{"B439 experimental: internal API active. NV12 under test; BGR565 validated. RGBA8888 requires Public and restart."}}else{if pt{"API pública ativa. Reinicie para trocar o decoder."}else{"Public API active. Restart to change decoder."}});}
                 if app.settings_category==4{ui.small(if pt{"Sincronização extrema: automática"}else{"Extreme synchronization: automatic"});}
                 if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automático"}else{"RAW gamepad: automatic"});}
                 if app.settings_category==3 && title_id.is_none(){
@@ -207,7 +207,7 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::StreamDebug(v)=>format!("{}: {}",i18n.text("settings-stream-debug-info"),state(*v)),
         SettingsRow::HudPage=>{let pages=if pt{["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};format!("{}: {} ›",if pt{"Painel"}else{"Panel"},pages[app.settings.hud_page.min(5) as usize])},
         SettingsRow::HudOpacity=>format!("{}: {}% ›",if pt{"Opacidade"}else{"Opacity"},app.settings.hud_opacity),
-        SettingsRow::Lab(3)=>format!("{}: {} ({}) ›",if pt{"Decoder no próximo início"}else{"Decoder on next launch"},if crate::streaming::video::api_internal::next_enabled(){"Internal BGR565"}else{"Public"},if pt{"reiniciar app"}else{"restart app"}),
+        SettingsRow::Lab(3)=>format!("{}: {} ({}) ›",if pt{"Decoder no próximo início"}else{"Decoder on next launch"},if crate::streaming::video::api_internal::next_enabled(){"Internal BGR565/NV12"}else{"Public"},if pt{"reiniciar app"}else{"restart app"}),
         SettingsRow::Lab(1)=>format!("{}: {}",if pt{"Frequências de desempenho"}else{"Performance clocks"},state(app.settings.lab_performance_clocks)),
         SettingsRow::Lab(_)=>format!("{}: {}% ›",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150)),
         SettingsRow::NativeDeadzone=>format!("{}: {}% ›",if pt{"Zona morta"}else{"Deadzone"},app.settings.native_deadzone_percent),
@@ -222,11 +222,11 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
 }
 fn video_quality_description(v:VideoQuality,pt:bool)->&'static str{match(v,pt){
  (VideoQuality::Stable,true)=>"Formato comprovado: prioriza estabilidade; pode reduzir a precisão de cores e degradês.",
- (VideoQuality::LowLatency,true)=>"Padrão experimental: menor memória de textura, baixa latência e vídeo YUV direto. Cores ainda em validação.",
- (VideoQuality::HighFidelity,true)=>"Maior precisão de cores e degradês; usa mais memória e pode aumentar a latência.",
+ (VideoQuality::LowLatency,true)=>"Padrão experimental: vídeo YUV direto, menor memória de textura. API interna NV12 ainda em validação.",
+ (VideoQuality::HighFidelity,true)=>"Maior precisão de cores e degradês; requer API pública nesta beta.",
  (VideoQuality::Stable,false)=>"Proven format: prioritizes stability; colors and gradients may lose precision.",
- (VideoQuality::LowLatency,false)=>"Experimental default: lower texture memory, low latency and direct YUV video. Colors still under validation.",
- (VideoQuality::HighFidelity,false)=>"Higher color precision and smoother gradients; uses more memory and may increase latency."
+ (VideoQuality::LowLatency,false)=>"Experimental default: direct YUV video, lower texture memory. Internal NV12 still under validation.",
+ (VideoQuality::HighFidelity,false)=>"Higher color precision and smoother gradients; requires public API in this beta."
 }}
 fn host_text(i18n:&I18n,id:&'static str,host:&str)->String{let mut args=FluentArgs::new();args.set("host",arg_string(host));i18n.text_with(id,args)}
 
