@@ -14,7 +14,7 @@ pub struct Trace{pub pull:[[Cell;17];4],pub au:Cell,pub lag:[u64;9],pub skip_bud
 impl Trace{const fn new()->Self{const Z:Cell=Cell{n:0,pictures:0,errors:0,sum_us:0,max_us:0};Self{pull:[[Z;17];4],au:Z,lag:[0;9],skip_budget:0,skip_busy:0,skip_target:0,skip_input:0}}}
 static TRACE:Mutex<Trace>=Mutex::new(Trace::new());
 pub fn configure(mode:u64,fast:u64,slow:u64){
- MODE.store(mode,Relaxed);FAST.store(fast,Relaxed);SLOW.store(slow,Relaxed);
+ MODE.store(mode,Relaxed);FAST.store(fast,Relaxed);SLOW.store(slow,Relaxed);reset_api_trace();
  for a in [&PULL_CALLS,&PULL_PICTURES,&PULL_ERRORS,&PTS_ERRORS]{a.store(0,Relaxed);}
  *TRACE.lock().unwrap_or_else(|e|e.into_inner())=Trace::new();
 }
@@ -55,3 +55,26 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
  #[test]fn bounded_queue(){assert_eq!(queue_limit_for(6,16667,0),6);assert_eq!(queue_limit_for(6,16667,8),8);assert_eq!(queue_limit_for(6,16667,9),8);assert_eq!(queue_limit_for(6,16667,10),10);assert_eq!(queue_limit_for(4,33333,11),6);assert_eq!(queue_limit_for(4,33333,9),4);assert_eq!(queue_limit_for(6,16667,11),6);}
  #[test]fn guarded_cadence(){assert_eq!(recovery_floor(29999,33333,20,1,33333,7),19999);assert_eq!(recovery_floor(15000,16667,20,1,16667,7),15000);assert_eq!(recovery_floor(15000,16667,20,1,16667,9),10000);assert_eq!(recovery_floor(15000,16667,0,2,50000,9),15000);assert_eq!(recovery_floor(15000,16667,32,0,50000,9),15000);}
 }
+
+ // B435: one native API configuration per app process. Never change while a
+ // decoder or codec library is alive. Public baseline remains mode zero.
+ static API:AtomicU64=AtomicU64::new(0);
+ pub const API_NAMES:[&str;6]=["public","public_lowdelay","public_mode80","public_mode80_lowdelay","internal_mode80","internal_mode80_lowdelay"];
+ pub fn select_api(api:u64){assert!(api<API_NAMES.len()as u64);API.store(api,Relaxed);}
+ pub fn api()->u64{API.load(Relaxed)}
+ pub fn api_name()->&'static str{API_NAMES[api()as usize]}
+ pub fn internal()->bool{api()>=4}
+ pub fn lowdelay()->bool{matches!(api(),1|3|5)}
+ pub fn mode80()->bool{api()>=2}
+ pub static API_SUBMIT_US:AtomicU64=AtomicU64::new(0);
+ pub static API_GET_US:AtomicU64=AtomicU64::new(0);
+ pub static API_SUBMIT_N:AtomicU64=AtomicU64::new(0);
+ pub static API_GET_N:AtomicU64=AtomicU64::new(0);
+ pub static API_LIFECYCLE_ERRORS:AtomicU64=AtomicU64::new(0);
+ pub static API_MODE_RC:AtomicU64=AtomicU64::new(u64::MAX);
+ pub static API_LOW_RC:AtomicU64=AtomicU64::new(u64::MAX);
+ pub static API_CONFIG_RC:AtomicU64=AtomicU64::new(u64::MAX);
+ pub static API_CODEC_BYTES:AtomicU64=AtomicU64::new(0);
+ pub static API_FRAME_BYTES:AtomicU64=AtomicU64::new(0);
+ pub fn reset_api_trace(){for a in [&API_SUBMIT_US,&API_GET_US,&API_SUBMIT_N,&API_GET_N,&API_LIFECYCLE_ERRORS,&API_CODEC_BYTES,&API_FRAME_BYTES]{a.store(0,Relaxed);}for a in [&API_MODE_RC,&API_LOW_RC,&API_CONFIG_RC]{a.store(u64::MAX,Relaxed);}}
+ pub fn lifecycle(rc:i32){if rc<0{API_LIFECYCLE_ERRORS.fetch_add(1,Relaxed);}}

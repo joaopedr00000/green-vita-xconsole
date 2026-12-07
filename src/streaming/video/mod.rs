@@ -1,4 +1,5 @@
 mod decoder;
+mod api_lab;
 pub(crate) use decoder::isolated_probe;
 mod au_normalize;
 pub(crate) mod timing;
