@@ -104,7 +104,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     ));
     rows.push(SettingsRow::HudPage);
     rows.push(SettingsRow::HudOpacity);
-    rows.extend([1u8, 2].into_iter().map(SettingsRow::Lab));
+    rows.extend([1u8, 2, 3].into_iter().map(SettingsRow::Lab));
     rows.push(SettingsRow::NativeDeadzone);
     rows.extend((0..16).map(SettingsRow::Control));
     rows.push(SettingsRow::ResetControls);
@@ -112,7 +112,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     rows.push(SettingsRow::Back);
     rows.into_iter().filter(|row|matches!(row,SettingsRow::Back)||row_category(row)==app.settings_category).collect()
 }
-fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)|SettingsRow::VideoQuality(_)=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::UpdateChannel|SettingsRow::UpdateAuto|SettingsRow::CheckUpdate|SettingsRow::DownloadUpdate=>5,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
+fn row_category(row:&SettingsRow)->u8{match row{SettingsRow::LocaleToggle|SettingsRow::LocaleOption(_)|SettingsRow::CloudRegion=>0,SettingsRow::StreamingProfile(_)|SettingsRow::VideoQuality(_)|SettingsRow::Lab(3)=>1,SettingsRow::Lab(2)=>2,SettingsRow::GameSwap{..}|SettingsRow::GameRearTouch{..}|SettingsRow::GameFrontTouchAuxiliary{..}|SettingsRow::GameFrontTouchStickClicks{..}|SettingsRow::NativeDeadzone|SettingsRow::Control(_)|SettingsRow::ResetControls=>3,SettingsRow::Lab(_)=>4,SettingsRow::UpdateChannel|SettingsRow::UpdateAuto|SettingsRow::CheckUpdate|SettingsRow::DownloadUpdate=>5,SettingsRow::StreamDebug(_)|SettingsRow::HudPage|SettingsRow::HudOpacity=>6,SettingsRow::Back=>7}}
 
 /// Editable settings, persisted immediately on each change. Every interactive row is a
 /// `SelectableLabel` (`focus_row`) addressed by one flat index, so
@@ -144,7 +144,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
             let changed=ui.data(|d|d.get_temp::<(u8,usize)>(selection_id))!=Some(selection);
             ui.data_mut(|d|d.insert_temp(selection_id,selection));
             smooth_scroll_area(ui,"settings_category_rows",|ui|{
-                if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});}
+                if app.settings_category==1{ui.small(if pt{"720p · Cadência adaptativa automática"}else{"720p · Automatic adaptive cadence"});ui.colored_label(egui::Color32::YELLOW,if crate::streaming::video::api_internal::enabled(){if pt{"B438 experimental: API interna ativa, BGR565 obrigatório. Outros formatos requerem Public e reinício."}else{"B438 experimental: internal API active, BGR565 required. Other formats require Public and restart."}}else{if pt{"API pública ativa. Reinicie para trocar o decoder."}else{"Public API active. Restart to change decoder."}});}
                 if app.settings_category==4{ui.small(if pt{"Sincronização extrema: automática"}else{"Extreme synchronization: automatic"});}
                 if app.settings_category==3{ui.small(if pt{"Gamepad RAW: automático"}else{"RAW gamepad: automatic"});}
                 if app.settings_category==3 && title_id.is_none(){
@@ -207,6 +207,7 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
         SettingsRow::StreamDebug(v)=>format!("{}: {}",i18n.text("settings-stream-debug-info"),state(*v)),
         SettingsRow::HudPage=>{let pages=if pt{["Resumo","Rede avançada","Vídeo e áudio","Controles","Visão técnica","Benchmark 60 s"]}else{["Summary","Advanced network","Video and audio","Input","Technical overview","60s benchmark"]};format!("{}: {} ›",if pt{"Painel"}else{"Panel"},pages[app.settings.hud_page.min(5) as usize])},
         SettingsRow::HudOpacity=>format!("{}: {}% ›",if pt{"Opacidade"}else{"Opacity"},app.settings.hud_opacity),
+        SettingsRow::Lab(3)=>format!("{}: {} ({}) ›",if pt{"Decoder no próximo início"}else{"Decoder on next launch"},if crate::streaming::video::api_internal::next_enabled(){"Internal BGR565"}else{"Public"},if pt{"reiniciar app"}else{"restart app"}),
         SettingsRow::Lab(1)=>format!("{}: {}",if pt{"Frequências de desempenho"}else{"Performance clocks"},state(app.settings.lab_performance_clocks)),
         SettingsRow::Lab(_)=>format!("{}: {}% ›",if pt{"Ganho de áudio"}else{"Audio gain"},app.settings.lab_audio_gain_percent.clamp(100,150)),
         SettingsRow::NativeDeadzone=>format!("{}: {}% ›",if pt{"Zona morta"}else{"Deadzone"},app.settings.native_deadzone_percent),
@@ -442,6 +443,7 @@ impl App {
                 self.settings.save();
             }
             Command::ToggleLab(i)=>{
+                if i==3{crate::streaming::video::api_internal::toggle_next()?;return Ok(());}
                 match i{1=>self.settings.lab_performance_clocks=!self.settings.lab_performance_clocks,2=>self.settings.lab_audio_gain_percent=match self.settings.lab_audio_gain_percent{100=>125,125=>150,_=>100},_=>{}}
                 crate::experimental::configure(&self.settings);self.settings.save();
             }

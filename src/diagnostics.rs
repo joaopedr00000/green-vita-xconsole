@@ -259,3 +259,6 @@ pub(crate) fn home_damage_window(network:u64,queue:u64){write_record("home_b422_
 pub(crate) fn b426_recovery_window(home:bool,count:u64,saved:u64){write_record("b426_recovery_30",&format!("path={} period_us=33333 accelerated_waits={count} scheduled_wait_saved_us={saved} scope=scheduled_not_physical",if home{"HOME"}else{"CLOUD"}));}
 
 pub(crate) fn b429_recovery_window(home:bool,count:u64,saved:u64){write_record("b429_recovery_60",&format!("path={} period_us=16667 accelerated_waits={count} scheduled_wait_saved_us={saved} scope=scheduled_not_physical",if home{"HOME"}else{"CLOUD"}));}
+
+pub(crate) fn internal_api_event(stage:&str,rc:i32,bytes:u32){write_record("b438_internal_api",&format!("stage={stage} rc={rc:#x} bytes={bytes}"));}
+pub(crate) fn internal_api_window(n:u64,u:u64,g:u64,v:u64){write_record("b438_internal_window",&format!("submit_n={n} submit_mean_us={} get_n={g} get_mean_us={}",u/n.max(1),v/g.max(1)));}

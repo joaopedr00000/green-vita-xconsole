@@ -2,6 +2,7 @@
 use super::memory::{CdramBlock, release_reserved_decoder_cdram};
 use super::{DecoderConfig, VideoTextureTarget};
 use anyhow::{Result, bail};
+use super::api_internal as internal;
 use std::os::raw::c_void;
 use vitasdk_sys::*;
 
@@ -15,6 +16,7 @@ const OUTPUT_PIXEL_FORMAT: u32 = SCE_AVCDEC_PIXELFORMAT_RGBA565 as u32;
 
 struct AvcdecLibrary {
     module_loaded: bool,
+    codec_memory:Option<internal::CodecMemory>,
 }
 
 impl AvcdecLibrary {
@@ -43,27 +45,29 @@ impl AvcdecLibrary {
             numOfRefFrames: refs,
             numOfStreams: 1,
         };
-        let ret = unsafe { sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init_info) };
-        if ret < 0 {
-            if module_loaded {
-                unsafe {
-                    sceSysmoduleUnloadModule(SCE_SYSMODULE_AVCDEC);
-                }
+        let result=(||->Result<Option<internal::CodecMemory>>{
+            if internal::enabled(){
+                internal::configure()?;
+                Ok(Some(internal::init_internal(init_info)?))
+            }else{
+                let ret=unsafe{sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC,&init_info)};
+                if ret<0{bail!("sceVideodecInitLibrary failed: {ret:#x}");}
+                Ok(None)
             }
-            bail!("sceVideodecInitLibrary failed: {ret:#x}");
+        })();
+        match result{
+            Ok(codec_memory)=>Ok(Self{module_loaded,codec_memory}),
+            Err(e)=>{if module_loaded&&!internal::poisoned(){unsafe{sceSysmoduleUnloadModule(SCE_SYSMODULE_AVCDEC);}}Err(e)}
         }
-
-        Ok(Self { module_loaded })
     }
 }
 
 impl Drop for AvcdecLibrary {
     fn drop(&mut self) {
         unsafe {
-            sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
-            if self.module_loaded {
-                sceSysmoduleUnloadModule(SCE_SYSMODULE_AVCDEC);
-            }
+            if !internal::poisoned(){internal::lifecycle("term_library",sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC));}
+            drop(self.codec_memory.take());
+            if self.module_loaded&&!internal::poisoned(){internal::lifecycle("unload_module",sceSysmoduleUnloadModule(SCE_SYSMODULE_AVCDEC));}
         }
     }
 }
@@ -73,22 +77,25 @@ struct AvcdecDecoder(SceAvcdecCtrl);
 impl Drop for AvcdecDecoder {
     fn drop(&mut self) {
         unsafe {
-            sceAvcdecDeleteDecoder(&mut self.0);
+            internal::lifecycle("delete_decoder",sceAvcdecDeleteDecoder(&mut self.0));
         }
     }
 }
 
 pub struct PublicDecoder {
     decoder: AvcdecDecoder,
-    _frame_memory: CdramBlock,
     _library: AvcdecLibrary,
+    _frame_memory: internal::FrameMemory,
     width: u32,
     height: u32,
     last_color_info: Option<[u8; 4]>,
+    picture_state:i32,
+    _lease:internal::Lease,
 }
 
 impl PublicDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
+        if internal::enabled(){return Self::try_new(config,AVCDEC_NUM_REF_FRAMES,true);}
         let mut last=None;
         for (refs,phy) in [(AVCDEC_NUM_REF_FRAMES,false),(AVCDEC_NUM_REF_FRAMES,true)]{
             match Self::try_new(config,refs,phy){
@@ -104,24 +111,21 @@ impl PublicDecoder {
         Err(last.expect("two attempts"))
     }
     fn try_new(config: DecoderConfig,refs:u32,phy:bool) -> Result<Self> {
+        let lease=internal::Lease::acquire()?;
         unsafe {
             let library = AvcdecLibrary::initialize(config.decode_width, config.decode_height,refs)?;
 
-            let query = SceAvcdecQueryDecoderInfo {
+            let mut query = SceAvcdecQueryDecoderInfo {
                 horizontal: config.decode_width,
                 vertical: config.decode_height,
                 numOfRefFrames: refs,
             };
             let mut decoder_info = SceAvcdecDecoderInfo { frameMemSize: 0 };
-            let ret = sceAvcdecQueryDecoderMemSize(
-                SCE_VIDEODEC_TYPE_HW_AVCDEC,
-                &query,
-                &mut decoder_info,
-            );
+            let ret=if internal::enabled(){internal::sceAvcdecQueryDecoderMemSizeInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC,&mut query,&mut decoder_info)}else{sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC,&query,&mut decoder_info)};
             if ret < 0 {
                 bail!("sceAvcdecQueryDecoderMemSize failed: {ret:#x}");
             }
-            if decoder_info.frameMemSize==0{bail!("AVCDEC returned zero frame memory");}
+            if decoder_info.frameMemSize==0||decoder_info.frameMemSize>64*1024*1024{bail!("AVCDEC invalid frame memory {}",decoder_info.frameMemSize);}
             // Match the successful B405/B406 reservation ordering.
             release_reserved_decoder_cdram();
             let frame_memory=if phy{CdramBlock::allocate_phycont("xcloud_hw_video_phy",decoder_info.frameMemSize)?}
@@ -133,8 +137,8 @@ impl PublicDecoder {
                     size: if phy{frame_memory.capacity()}else{decoder_info.frameMemSize},
                 },
             };
-            let ret =
-                sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &mut decoder_control, &query);
+            let ret=if internal::enabled(){internal::sceAvcdecCreateDecoderInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC,&mut decoder_control,&mut query)}else{sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC,&mut decoder_control,&query)};
+            if internal::enabled(){crate::diagnostics::internal_api_event("create_decoder",ret,frame_memory.capacity());}
             if ret < 0 {
                 bail!("sceAvcdecCreateDecoder failed: {ret:#x}");
             }
@@ -144,11 +148,13 @@ impl PublicDecoder {
 
             Ok(Self {
                 decoder,
-                _frame_memory: frame_memory,
                 _library: library,
+                _frame_memory: internal::FrameMemory(Some(frame_memory)),
                 width: config.output_width,
                 height: config.output_height,
                 last_color_info: None,
+                picture_state:0,
+                _lease:lease,
             })
         }
     }
@@ -169,7 +175,7 @@ impl PublicDecoder {
     }
     fn decode_impl(&mut self,input:*mut c_void,input_size:u32,direct_target:VideoTextureTarget,input_pts:u64,pull:bool)->Result<Option<u64>>{
         unsafe {
-            let au = SceAvcdecAu {
+            let mut au = SceAvcdecAu {
                 pts: SceVideodecTimeStamp {
                     upper: (input_pts >> 32) as u32,
                     lower: input_pts as u32,
@@ -186,6 +192,7 @@ impl PublicDecoder {
 
             let output_ptr = direct_target.ptr as *mut u8;
             let quality=direct_target.quality;
+            if internal::enabled()&&quality!=crate::settings::VideoQuality::Stable{bail!("B438 internal decoder requires BGR565");}
             let yuv=quality==crate::settings::VideoQuality::LowLatency;
             let bpp=quality.bytes_per_pitch_pixel();
             let output_pitch=direct_target.pitch/bpp;
@@ -230,7 +237,7 @@ impl PublicDecoder {
                 },
                 info: std::mem::zeroed(),
             };
-            if pull{picture.info.pts.upper=u32::MAX;picture.info.pts.lower=u32::MAX;}
+            if pull||internal::enabled(){picture.info.pts.upper=u32::MAX;picture.info.pts.lower=u32::MAX;}
             let mut picture_ptr: *mut SceAvcdecPicture = &mut picture;
             let mut array_picture = SceAvcdecArrayPicture {
                 numOfOutput: 0,
@@ -238,7 +245,7 @@ impl PublicDecoder {
                 pPicture: &mut picture_ptr,
             };
 
-            let ret = sceAvcdecDecode(&self.decoder.0, &au, &mut array_picture);
+            let ret=if internal::enabled(){internal::decode(&mut self.decoder.0,&mut au,&mut array_picture,&mut self.picture_state,pull)?}else{sceAvcdecDecode(&self.decoder.0,&au,&mut array_picture)};
             if ret < 0 {
                 bail!("sceAvcdecDecode failed: {ret:#x}");
             }
@@ -247,10 +254,10 @@ impl PublicDecoder {
                 return Ok(None);
             }
 
-            if pull && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
+            if (pull||internal::enabled()) && (picture_ptr!=&mut picture as *mut SceAvcdecPicture || (picture.info.pts.upper==u32::MAX && picture.info.pts.lower==u32::MAX)){bail!("invalid pull output pointer or PTS");}
             // `framePitch` is in pixels. Validate the complete byte size before trusting the
             // decoder-provided pitch to write into the SDL texture.
-            if quality!=crate::settings::VideoQuality::Stable && (picture.frame.framePitch!=output_pitch || picture.frame.pixelType!=pixel_type){bail!("unexpected {} video output layout",quality.name());}
+            if (internal::enabled()||quality!=crate::settings::VideoQuality::Stable) && (picture.frame.framePitch!=output_pitch || picture.frame.pixelType!=pixel_type){bail!("unexpected {} video output layout",quality.name());}
             let output_len=required(picture.frame.framePitch).ok_or_else(||anyhow::anyhow!("invalid decoded pitch"))?;
             if output_len > output_capacity {
                 bail!(
@@ -301,7 +308,7 @@ struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u6
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
-        crate::diagnostics::step("lab_decoder","PUBLIC_B406");
+        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B438"}else{"PUBLIC_B406"});
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
         crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();
@@ -390,6 +397,7 @@ impl HwVideoDecoder {
         self.call_total_us=self.call_total_us.saturating_add(call_us);
         self.call_max_us=self.call_max_us.max(call_us);
         let result=if let Some(id)=returned{
+            if internal::enabled()&&self.last_output_pts.is_some_and(|old|id<=old){bail!("internal output PTS duplicate or reversed");}
             self.outputs+=1;self.no_output=0;
             if !self.ever_output{
                 self.ever_output=true;
@@ -412,6 +420,7 @@ impl HwVideoDecoder {
                 if original.generation==timing.generation{Some(original)}else{None}
             }else{
                 // Do not publish unknown pre-resync output as a current picture.
+                if internal::enabled(){bail!("internal output PTS not pending");}
                 None
             }
         }else{
@@ -428,6 +437,7 @@ impl HwVideoDecoder {
         };
         self.peak_pending=self.peak_pending.max(self.pending.len());
         if self.last_report.elapsed().as_secs()>=5{
+            if internal::enabled(){internal::report();}
             let calls=self.outputs+self.empty;
             let lag_x100=self.frame_lag_sum.saturating_mul(100)/self.matched.max(1);
             super::metrics::record_decoder_window(super::metrics::DecoderWindow{

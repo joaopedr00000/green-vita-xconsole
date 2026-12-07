@@ -116,7 +116,7 @@ impl VitaSurface {
         let (width, height) = (output.width, output.height);
         // Exactly three textures, preserving the B394 hand-off protocol.
         // The decoder consumes the format stored on each validated target, not a global toggle.
-        let requested=crate::settings::requested_video_quality();
+        let requested=if crate::streaming::video::api_internal::enabled(){VideoQuality::Stable}else{crate::settings::requested_video_quality()};
         let (textures,targets,effective)=match self.allocate_video_textures(requested,width,height){
             Ok((textures,targets))=>(textures,targets,requested),
             Err(error) if requested!=VideoQuality::Stable=>{
