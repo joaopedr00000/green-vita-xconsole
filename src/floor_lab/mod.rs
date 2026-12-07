@@ -1,19 +1,20 @@
-//! B435: offline production-decoder replay, separate from live GreenVita.
+//! B436: offline production-decoder replay, separate from live GreenVita.
 mod fixture;
 mod report;
+mod suite;
 use report::Report;
 use anyhow::{Result,Context,bail};
 use sdl2::{event::Event,controller::Button,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
 use std::{fs::OpenOptions,io::Write,sync::{Arc,atomic::Ordering::Relaxed},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use crate::{settings::VideoQuality as Q,streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,VideoTextureTarget},shell::egui_painter::SdlEguiPainter};
-const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-api435-lab";
+const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-api436-lab";
 fn flush(r:&mut Report)->Result<()>{r.flush()?;Ok(())}
 fn us(d:Duration)->u64{d.as_micros() as u64}
 fn abort(e:&mut sdl2::EventPump)->bool{e.poll_iter().any(|v|matches!(v,Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Escape),..}))}
 fn screen(c:&mut Canvas<Window>,hud:&mut Hud,title:&str,detail:&str)->Result<()>{
  let ctx=&hud.ctx;let p=&mut hud.painter;
  let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,544.))),..Default::default()},|ctx|{
-  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FINAL LAB B435").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
+  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FINAL LAB B436").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
  });
  let prim=ctx.tessellate(out.shapes,out.pixels_per_point);c.set_draw_color(Color::RGB(10,18,23));c.clear();p.prepare(c,[W,H],out.pixels_per_point,&prim,&out.textures_delta)?;p.draw_prepared(c,&out.textures_delta)?;c.present();Ok(())
 }
@@ -96,12 +97,12 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let due=|i:u64|{let mut t=i*1_000_000/fps;if burst{let cycle=i%(fps*10);if cycle>=fps*5&&cycle<fps*5+fps/8{t=t.max((i-cycle+fps*5)*1_000_000/fps+120_000);}}start+Duration::from_micros(t)};
  let mut next_progress=start+Duration::from_secs(if seconds<=30{5}else{15});
  let mut next_hud=start;let mut last_sync=0u64;let mut sync_seen=0u64;let mut last_loop=Instant::now();let mut max_loop_gap=0u64;let mut hud_cost=Hist::new();let mut sync_cost=Hist::new();
- hud.update(c,&format!("B435 | CASE {idx}/{count} | {} | {fps} FPS",profile.name),"Starting...",0.)?;
+ hud.update(c,&format!("B436 | API {}/6 | CASE {}/84 | {} | {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),"Starting...",0.)?;
  let mut interrupted=false;
  while Instant::now()<end+Duration::from_millis(350){
   if abort(e){interrupted=true;break;}
   let loop_gap=us(last_loop.elapsed());last_loop=Instant::now();max_loop_gap=max_loop_gap.max(loop_gap);
-  if Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B435 | CASE {idx}/{count} | {} | {fps} FPS",profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
+  if Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B436 | API {}/6 | CASE {}/84 | {} | {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
   if next<n&&Instant::now()>=due(next){
    let i=(next%fix.aus.len()as u64)as usize;let m=masks[i];let idr=m&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8));
    peak_pending=peak_pending.max(worker.pending_count());
@@ -155,15 +156,15 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  Ok(Score{profile,fps,mean:score_mean,p95:score_p95,p99:score_p99,coverage,eligible})
 }
 fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,loss:bool,home:bool,idx:usize,count:usize,hud:&mut Hud)->Result<Option<Score>>{
- screen(c,hud,&format!("Case {idx}: {} / {fps} FPS",profile.name),&format!("Duration: {seconds}s | format {} | burst={burst} | loss={loss} | home={home}",profile.quality.name()))?;
+ screen(c,hud,&format!("API {}/6 | Case {}/84: {} / {fps} FPS",crate::floor_policy::api()+1,crate::floor_policy::api()*14+idx as u64,profile.name),&format!("Duration: {seconds}s | format {} | burst={burst} | loss={loss} | home={home}",profile.quality.name()))?;
  writeln!(r,"CASE_BEGIN id={idx} api={} profile={profile:?} fps={fps} seconds={seconds} burst={burst} loss={loss} home={home}",crate::floor_policy::api_name())?;memory(r)?;
  // Persist a small separate marker before any undocumented call. Outside timing.
  let mut marker=OpenOptions::new().create(true).truncate(true).write(true).open(format!("{DIR}/last-case.txt"))?;
- writeln!(marker,"B435 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
+ writeln!(marker,"B436 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
  marker.sync_all()?;drop(marker);flush(r)?;
  match run_case(c,e,r,profile,fps,seconds,burst,loss,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{writeln!(r,"CASE_ERROR id={idx} {err:#}")?;flush(r)?;Err(err)}}
 }
-pub fn run()->Result<()>{
+pub fn run()->Result<bool>{
  std::fs::create_dir_all(DIR)?;
  let sdl=sdl2::init().map_err(anyhow::Error::msg)?;let video=sdl.video().map_err(anyhow::Error::msg)?;
  let _=crate::input::register_vita_controller_mapping(&sdl);let gc=sdl.game_controller().map_err(anyhow::Error::msg)?;let _controller=crate::input::open_first_controller(&gc);
@@ -171,33 +172,51 @@ pub fn run()->Result<()>{
  let mut c=video.window("GreenVita Floor Lab",W,H).position_centered().build()?.into_canvas().accelerated().build().map_err(anyhow::Error::msg)?;
  c.set_logical_size(W,H).map_err(anyhow::Error::msg)?;
  let mut hud=Hud::new();
- let mut api=0usize;
- let quick='choose:loop{
-  screen(&mut c,&mut hud,&format!("API {}/6: {}",api+1,crate::floor_policy::API_NAMES[api]),"Left / Right: choose API\nCROSS / A: Quick (6 x 26s)\nTRIANGLE / Y: Full (14 x 45s)\nCircle: exit. Restart app before another API.")?;
-  loop{
-   let mut choice=None;
-   for v in e.poll_iter(){match v{
-    Event::ControllerButtonDown{button:Button::DPadLeft,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Left),..}=>{api=(api+5)%6;choice=Some(0);break;},
-    Event::ControllerButtonDown{button:Button::DPadRight,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Right),..}=>{api=(api+1)%6;choice=Some(0);break;},
-    Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>{choice=Some(1);break;},
-    Event::ControllerButtonDown{button:Button::Y,..}=>{choice=Some(2);break;},
-    Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}=>return Ok(()),_=>{}
-   }}
-   match choice{Some(0)=>break,Some(1)=>break 'choose true,Some(2)=>break 'choose false,_=>{}}
-   std::thread::sleep(Duration::from_millis(30));
+ let mut state=match suite::Suite::open(DIR)?{
+  Some(s)=>s,
+  None=>{
+   screen(&mut c,&mut hud,"Automatic multi-API lab","X: Start all six APIs / FULL (84 planned cases)\nAbout 63 minutes of timed tests + restarts.\nCircle: exit. Keep the console awake.")?;
+   'choose:loop{
+    for v in e.poll_iter(){match v{
+     Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>break 'choose,
+     Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}=>return Ok(false),_=>{}
+    }}std::thread::sleep(Duration::from_millis(30));
+   }
+   suite::Suite::create(DIR)?
   }
  };
+ let Some(api)=state.next()? else {
+  let path=state.finalize()?;
+  screen(&mut c,&mut hud,"Suite finished",&format!("All API groups accounted for (see statuses).\nSend {path}\nCircle to exit."))?;
+  loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}
+  return Ok(false);
+ };
+ // A process that vanished during native initialization or decoding cannot
+ // safely retry the same undocumented ABI automatically.
+ if state.in_progress(api)?{
+  screen(&mut c,&mut hud,"Previous API interrupted",&format!("API {}/6: {}\nX: record interruption and continue with next API.\nCircle: exit without changing results.",api+1,crate::floor_policy::API_NAMES[api]))?;
+  'recover:loop{
+   for v in e.poll_iter(){match v{
+    Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>break 'recover,
+    Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}=>return Ok(false),_=>{}
+   }}std::thread::sleep(Duration::from_millis(30));
+  }
+  state.finish_group(api,"INTERRUPTED",0,0,0,"process exited without a terminal report; see partial log and marker")?;
+  // Fresh process for the next API even though this launch did not initialize it.
+  return Ok(true);
+ }
  crate::floor_policy::select_api(api as u64);
+ let quick=false;
  unsafe{sdl2::sys::SDL_DisableScreenSaver();}
  struct Awake;impl Drop for Awake{fn drop(&mut self){unsafe{sdl2::sys::SDL_EnableScreenSaver();}}}let _awake=Awake;
  let _performance=crate::experimental::PerformanceMode::engage();crate::experimental::pin_render();
  let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
- let path=format!("{DIR}/b435-{}-{}-{stamp}.txt",crate::floor_policy::api_name(),if quick{"quick"}else{"full"});
+ let path=state.begin(api,stamp)?;
  let mut r=Report::new(OpenOptions::new().create_new(true).write(true).open(&path)?)?;
- writeln!(r,"B435 api={} mode={} parent=06f5cadf2dabff956ebf70d6e8e4ed8db27f2680 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
+ writeln!(r,"B436 api={} mode={} parent=06f5cadf2dabff956ebf70d6e8e4ed8db27f2680 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
  unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}flush(&mut r)?;
  // One persistent painter/context across all screens; no repeated isolated decoder allocations.
- let count=if quick{6}else{14};let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
+ let count=14;let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
  let result=(||->Result<()>{
   let seconds=if quick{26}else{45};
   let mut trial=|profile:Profile,fps:u64,burst:bool,loss:bool,home:bool,seconds:u64|->Result<()>{
@@ -227,11 +246,26 @@ pub fn run()->Result<()>{
   }
   Ok(())
  })();
- let status=if result.is_ok()&&completed==count{"COMPLETE"}else{"INCOMPLETE"};
+ let cancelled=result.as_ref().err().is_some_and(|e|e.to_string()=="user aborted");
+ let status=if result.is_ok()&&completed==count{"COMPLETE"}else if cancelled{"PAUSED"}else{"FAILED"};
  if let Err(err)=&result{let _=writeln!(r,"STOP reason={err:#}");}
  let _=writeln!(r,"SUMMARY cases_attempted={attempted} cases_completed={completed} strict_eligible={strict} planned={count} quick={quick} status={status} scope=offline_not_live");
  let write_result=r.finish();
  if let Err(err)=write_result{screen(&mut c,&mut hud,"Report write failed",&format!("{err}\nPartial report: {path}"))?;return Err(err.into());}
- screen(&mut c,&mut hud,if result.is_ok()&&completed==count{"Tests finished"}else{"Tests incomplete; send partial report"},&format!("Send report:\n{path}\nCircle to exit."))?;
- loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}Ok(())
+ if cancelled{
+  state.pause(api)?;
+  screen(&mut c,&mut hud,"Suite paused","Completed API groups retained. Reopen to repeat the interrupted group.\nCircle to exit.")?;
+  // Do not keep drawing while backgrounded.
+  return Ok(false);
+ }
+ let reason=result.as_ref().err().map(|e|format!("{e:#}")).unwrap_or_default();
+ state.finish_group(api,status,attempted,completed,strict,&reason)?;
+ if state.next()?.is_none(){
+  let summary=state.finalize()?;
+  screen(&mut c,&mut hud,"Suite finished",&format!("84 planned cases; failures counted separately.\nSend report:\n{summary}\nCircle to exit."))?;
+  loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}return Ok(false);
+ }
+ screen(&mut c,&mut hud,&format!("API {}/6: {status}",api+1),"Saving results and restarting for the next API...")?;
+ std::thread::sleep(Duration::from_millis(800));
+ Ok(true)
 }

@@ -53,6 +53,19 @@ mod fs_utils {
 mod floor_lab;
 mod floor_policy;
 fn main()->anyhow::Result<()>{
-    let _app_util=safe_memory::AppUtil::initialize()?;
-    floor_lab::run()
+    let restart={
+        let _app_util=safe_memory::AppUtil::initialize()?;
+        floor_lab::run()?
+    };
+    if restart{
+        #[cfg(target_os="vita")]
+        {
+            #[link(name="SceAppMgr_stub",kind="static")]
+            unsafe extern "C"{fn sceAppMgrLoadExec(path:*const std::ffi::c_char,argv:*const *mut std::ffi::c_char,opt:*const std::ffi::c_void)->i32;}
+            let rc=unsafe{sceAppMgrLoadExec(c"app0:eboot.bin".as_ptr(),std::ptr::null(),std::ptr::null())};
+            // On failure, checkpoints remain. Relaunch manually to resume.
+            eprintln!("B436 auto restart returned {rc:#x}; reopen laboratory");
+        }
+    }
+    Ok(())
 }
