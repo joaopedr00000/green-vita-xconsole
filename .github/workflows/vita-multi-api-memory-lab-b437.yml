@@ -40,12 +40,13 @@ jobs:
       - name: Test production timing and build isolated lab
         env:
           RUSTFLAGS: "-C target-feature=-neon"
-          GREEN_VITA_BUILD: 437"
+          GREEN_VITA_BUILD: "437"
           GV_STREAM_ENGINE: modern
           GV_BINARY_COMMIT: ${{ github.sha }}
         run: |
           rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/timing && /tmp/timing
           rustc --edition=2024 --test src/streaming/policy.rs -o /tmp/policy && /tmp/policy
+          test "$GREEN_VITA_BUILD" = 437
           cargo vita build vpk --release
           python3 - <<'PY'
           import zipfile
