@@ -25,20 +25,20 @@ pub fn record_pull(depth:usize,phase:u64,elapsed:u64,picture:bool,error:bool){le
 pub fn record_lag(lag:u64){TRACE.lock().unwrap_or_else(|e|e.into_inner()).lag[lag.min(8)as usize]+=1;}
 pub fn skip(kind:u8){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());match kind{0=>t.skip_budget+=1,1=>t.skip_busy+=1,2=>t.skip_target+=1,_=>t.skip_input+=1}}
 pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)->u64{
- let pct=match (mode,period){(1|13|14|15|16|17|18|19,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
+ let pct=match (mode,period){(1|13|14|15|16|17|18|19|20,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
  if seq>=16&&queued>=1&&age>=period{base.min(period*pct/100)}else{base}
 }
 pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{recovery_floor(base,period,seq,queued,age,MODE.load(Relaxed))}
 // Lab-only capacity controls. Baseline stays byte-for-byte equivalent
 // to the original admission limit, even though the underlying channel is 10.
 pub fn queue_limit_for(base:usize,period:u64,mode:u64)->usize{
- match (period,mode){(16667,1|5|6|7|8|9|13|14|15|16|17|18|19)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
+ match (period,mode){(16667,1|5|6|7|8|9|13|14|15|16|17|18|19|20)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
 }
 pub fn queue_limit(base:usize,period:u64)->usize{queue_limit_for(base,period,MODE.load(Relaxed))}
 pub fn forced_depth()->usize{if matches!(MODE.load(Relaxed),3|14){1}else{2}}
 pub fn choose(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,mode:u64,fast:u64,slow:u64,phase:u64)->Option<(u64,bool)>{
  if mode==1{return None;}
- if matches!(mode,17|18|19){return hybrid_plan(original,seq,pending,period,raw,fast,true);}
+ if matches!(mode,17|18|19|20){return hybrid_plan(original,seq,pending,period,raw,fast,true);}
  if matches!(mode,14|15|16){
   if seq<32{return None;}
   let target=if mode==14{1}else{2};
@@ -87,7 +87,7 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
  pub fn lifecycle(rc:i32){if rc<0{API_LIFECYCLE_ERRORS.fetch_add(1,Relaxed);}}
 
  // Fixed delays after the ordinary get; existing worker deadline guard stays active.
- pub fn adaptive()->bool{matches!(MODE.load(Relaxed),16|17|18|19)}
+ pub fn adaptive()->bool{matches!(MODE.load(Relaxed),16|17|18|19|20)}
  #[derive(Default)]pub struct Adaptive{next:u64,misses:u8}
  impl Adaptive{
   pub fn ready(&self,seq:u64)->bool{seq>=self.next}
@@ -105,10 +105,11 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
 
  // B442: never suppress the older >=3 recovery path because depth-two
  // speculation is backing off. Use one get per submitted AU, real input first.
- pub fn hybrid()->bool{matches!(MODE.load(Relaxed),17|18|19)}
+ pub fn hybrid()->bool{matches!(MODE.load(Relaxed),17|18|19|20)}
  pub fn watchdog()->bool{MODE.load(Relaxed)==19}
  pub fn dynamic_budget()->bool{matches!(MODE.load(Relaxed),18|19)}
  pub fn hybrid_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,delay:u64,ready:bool)->Option<(u64,bool)>{
+  if period!=16667{return original;}
   if pending>=3&&seq>=16&&period==16667{return Some((if pending>=4{0}else{2000},false));}
   if pending==2&&seq>=32&&period==16667&&raw.is_some_and(|p|(13000..=20000).contains(&p))&&ready{return Some((delay,true));}
   if pending<=2{None}else{original}
@@ -127,3 +128,5 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
  #[test]fn hybrid_never_loses_recovery(){assert_eq!(hybrid_plan(None,32,1,16667,Some(16667),2000,true),None);assert_eq!(hybrid_plan(None,32,2,16667,Some(16667),2000,true),Some((2000,true)));assert_eq!(hybrid_plan(None,32,2,16667,Some(16667),2000,false),None);for n in [3,4,8,9,20]{assert_eq!(hybrid_plan(None,32,n,16667,Some(16667),2000,false),Some((if n>=4{0}else{2000},false)));}assert_eq!(hybrid_plan(None,15,3,16667,Some(16667),2000,false),None);}
  #[test]fn budget_is_bounded_by_real_input(){let mut b=Budget::default();for _ in 0..8{b.observe(4200);}assert_eq!(b.reserve(),6200);assert!(within_budget(16667,6000,0,2000,b.reserve()));assert!(!within_budget(16667,6000,1,0,b.reserve()));b.observe(9000);assert_eq!(b.reserve(),11000);assert!(!within_budget(16667,6000,0,0,b.reserve()));}
  }
+
+#[cfg(test)]mod b443_tests{use super::*;#[test]fn keep_thirty_policy(){for p in [None,Some((2000,false)),Some((12000,true))]{assert_eq!(hybrid_plan(p,80,2,33333,Some(33333),2000,false),p);}assert_eq!(hybrid_plan(None,80,4,16667,Some(16667),2000,false),Some((0,false)));}}

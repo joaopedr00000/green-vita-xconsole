@@ -333,7 +333,7 @@ impl HwVideoDecoder {
         let depth=self.pending.len();let phase=self.last_submit.map_or(0,|at|at.elapsed().as_micros() as u64);
         let started=Instant::now();let r=self.backend.pull_picture(target,self.last_input_pts);let elapsed=started.elapsed().as_micros() as u64;
         crate::floor_policy::record_pull(depth,phase,elapsed,matches!(&r,Ok(Some(_))),r.is_err());
-        if crate::floor_policy::adaptive()&&(!crate::floor_policy::hybrid()||depth==2){self.adaptive.observe(self.seq,matches!(&r,Ok(Some(_))),elapsed);}if crate::floor_policy::dynamic_budget(){self.pull_budget.observe(elapsed);}
+        if crate::floor_policy::adaptive()&&(!crate::floor_policy::hybrid()||(self.period_us==16667&&depth==2)){self.adaptive.observe(self.seq,matches!(&r,Ok(Some(_))),elapsed);}if crate::floor_policy::dynamic_budget(){self.pull_budget.observe(elapsed);}
         self.pull_stats.calls+=1;self.pull_stats.total_us+=elapsed;self.pull_stats.max_us=self.pull_stats.max_us.max(elapsed);
         if probe{self.pull_stats.probes+=1;if let Some(i)=super::timing::PROBE_DELAYS.iter().position(|&v|v==delay){self.pull_stats.arm_calls[i]+=1;self.pull_stats.arm_us[i]+=elapsed;self.pull_stats.arm_wait_us[i]+=wait_us;}}
         let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;if probe{self.pull_stats.probe_empty+=1;self.probe.observe(self.seq,delay,None,elapsed,wait_us);}return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
