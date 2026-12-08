@@ -294,6 +294,7 @@ pub struct HwVideoDecoder {
     normalize_au:bool, au_stats:AuStats,
     home_accelerated:u64,home_saved_us:u64,
     adaptive:crate::floor_policy::Adaptive,
+    pull_budget:crate::floor_policy::Budget,
 }
 #[derive(Default)]
 struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u64,prep_us:u64,prep_max_us:u64}
@@ -306,7 +307,7 @@ impl HwVideoDecoder {
         Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0,adaptive:Default::default()})
+            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0,adaptive:Default::default(),pull_budget:Default::default()})
     }
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}
@@ -323,7 +324,8 @@ impl HwVideoDecoder {
         wait
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
-    pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}if crate::floor_policy::adaptive()&&!self.adaptive.ready(self.seq){return None;}crate::floor_policy::pull_plan(self.probe.delay(self.seq,self.pending.len(),period,raw,age),self.seq,self.pending.len(),period,raw,self.last_submit.map_or(0,|at|at.elapsed().as_micros() as u64))}
+    pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64)->Option<(u64,bool)>{if !self.ever_output||!self.normalize_au{return None;}if crate::floor_policy::hybrid(){return crate::floor_policy::hybrid_plan(self.probe.delay(self.seq,self.pending.len(),period,raw,age),self.seq,self.pending.len(),period,raw,2000,self.adaptive.ready(self.seq));}if crate::floor_policy::adaptive()&&!self.adaptive.ready(self.seq){return None;}crate::floor_policy::pull_plan(self.probe.delay(self.seq,self.pending.len(),period,raw,age),self.seq,self.pending.len(),period,raw,self.last_submit.map_or(0,|at|at.elapsed().as_micros() as u64))}
+    pub(super) fn pull_reserve(&self)->u64{if crate::floor_policy::dynamic_budget(){self.pull_budget.reserve()}else{8500}}
     pub(super) fn pull_skipped(&mut self,probe:bool){self.pull_stats.skipped+=1;if probe{self.pull_stats.probe_skipped+=1;}}
     pub(super) fn pull_output_busy(&mut self){self.pull_skipped(true);self.pull_stats.probe_output_busy+=1;}
     pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64,probe:bool,delay:u64,wait_us:u64)->Result<Option<FrameTiming>>{
@@ -331,7 +333,7 @@ impl HwVideoDecoder {
         let depth=self.pending.len();let phase=self.last_submit.map_or(0,|at|at.elapsed().as_micros() as u64);
         let started=Instant::now();let r=self.backend.pull_picture(target,self.last_input_pts);let elapsed=started.elapsed().as_micros() as u64;
         crate::floor_policy::record_pull(depth,phase,elapsed,matches!(&r,Ok(Some(_))),r.is_err());
-        if crate::floor_policy::adaptive(){self.adaptive.observe(self.seq,matches!(&r,Ok(Some(_))),elapsed);}
+        if crate::floor_policy::adaptive()&&(!crate::floor_policy::hybrid()||depth==2){self.adaptive.observe(self.seq,matches!(&r,Ok(Some(_))),elapsed);}if crate::floor_policy::dynamic_budget(){self.pull_budget.observe(elapsed);}
         self.pull_stats.calls+=1;self.pull_stats.total_us+=elapsed;self.pull_stats.max_us=self.pull_stats.max_us.max(elapsed);
         if probe{self.pull_stats.probes+=1;if let Some(i)=super::timing::PROBE_DELAYS.iter().position(|&v|v==delay){self.pull_stats.arm_calls[i]+=1;self.pull_stats.arm_us[i]+=elapsed;self.pull_stats.arm_wait_us[i]+=wait_us;}}
         let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;if probe{self.pull_stats.probe_empty+=1;self.probe.observe(self.seq,delay,None,elapsed,wait_us);}return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
