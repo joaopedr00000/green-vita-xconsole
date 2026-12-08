@@ -1,0 +1,95 @@
+name: Publish verified B445 beta.4
+on:
+  push:
+    branches: [vita-v0.3.10-beta4-release-b445]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-greenvita-b445
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/vita-v0.3.10-beta4-release-b445'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Retrieve the exact hardware-tested B445 artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run view 47975976871 --json headSha,conclusion > run.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('run.json'))
+          assert r['headSha']=='958ddb502af3b4884bd14b75af5f0c4035e1095b' and r['conclusion']=='success'
+          PY
+          gh run download 47975976871 --name GreenVita-Online-Validation-B445 --dir release
+          test -s release/green-vita.vpk
+      - name: Verify direct-update compatibility with stable and internal test builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.3.9 --pattern green-vita.vpk --dir b434
+          gh release download v0.3.10-beta.3 --pattern green-vita.vpk --dir b440
+          python3 - <<'PY'
+          import hashlib, zipfile, struct
+          def inspect(path):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  s=z.read('sce_sys/param.sfo')
+                  assert s[:4]==b'\0PSF'
+                  assert len(z.read('eboot.bin'))>100000
+                  keys,data,count=struct.unpack_from('<III',s,8)
+                  values={}
+                  for i in range(count):
+                      k,fmt,n,maxlen,off=struct.unpack_from('<HHIII',s,20+16*i)
+                      key=s[keys+k:s.index(b'\0',keys+k)].decode()
+                      values[key]=s[data+off:data+off+n].rstrip(b'\0')
+                  assert values['TITLE_ID']==b'GREENVITA'
+                  ver=values['APP_VER'].decode()
+                  assert len(ver)==5 and ver[2]=='.' and ver.replace('.','').isdigit()
+                  resources={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith('/') and n not in ('sce_sys/param.sfo','eboot.bin')}
+                  return ver,resources
+          ver,new=inspect('release/green-vita.vpk')
+          for build in ['b434','b440']:
+              oldver,old=inspect(build+'/green-vita.vpk')
+              assert old==new,build+' resources differ'
+              assert ver>=oldver,build+' APP_VER downgrade'
+              print(build,'resource and APP_VER compatibility verified',oldver,'->',ver)
+          PY
+      - name: Derive and verify direct-update package
+        run: |
+          set -euo pipefail
+          grep -q '^version = "0.3.10-beta.3"$' Cargo.toml
+          python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.10-beta.4 release/green-vita-update-v2.bin
+          cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update-v2.bin v0.3.10-beta.4
+          cd release
+          sha256sum green-vita.vpk > green-vita.vpk.sha256
+          sha256sum green-vita-update-v2.bin > green-vita-update-v2.bin.sha256
+      - name: Publish public experimental prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.3.10-beta.4 >/dev/null 2>&1; then
+            echo 'Release already exists; refusing overwrite.'
+            exit 1
+          fi
+          gh release create v0.3.10-beta.4 release/green-vita.vpk release/green-vita.vpk.sha256 release/green-vita-update-v2.bin release/green-vita-update-v2.bin.sha256 --target "958ddb502af3b4884bd14b75af5f0c4035e1095b" --title "GreenVita v0.3.10 Beta 4 — Hybrid Pull & Recovery (B445)" --notes-file docs/releases/v0.3.10-beta.4.md --prerelease --latest=false
+          gh release view v0.3.10-beta.4 --json url,isDraft,isPrerelease,assets > release-info.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('release-info.json'))
+          assert not r['isDraft'] and r['isPrerelease']
+          assert {a['name'] for a in r['assets']} == {'green-vita.vpk','green-vita.vpk.sha256','green-vita-update-v2.bin','green-vita-update-v2.bin.sha256'}
+          print(r['url'])
+          PY
