@@ -4,7 +4,7 @@ use super::{DecodedFrame, DecoderConfig, DirectVideoOutput};
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, select_biased, unbounded};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -26,6 +26,7 @@ struct QueuedAccessUnit {
 
 enum DecoderCommand {
     Reset,
+    Prepare(u64),
     Stop,
 }
 
@@ -38,6 +39,8 @@ pub struct VideoDecodeWorker {
     generation: Arc<AtomicU64>,
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
+    recovery_waiting:AtomicBool,
+    prepared_generation:Arc<AtomicU64>,
     pub(crate) latest_result: Arc<Mutex<Option<DecodeResult>>>,
     pub(crate) result_ready: Arc<tokio::sync::Notify>,
 }
@@ -56,6 +59,8 @@ impl VideoDecodeWorker {
         let worker_failed_generation=Arc::clone(&failed_generation);
         let primed_generation=Arc::new(AtomicU64::new(u64::MAX));
         let worker_primed=Arc::clone(&primed_generation);
+        let prepared_generation=Arc::new(AtomicU64::new(u64::MAX));
+        let worker_prepared=Arc::clone(&prepared_generation);
         let latest_result = Arc::new(Mutex::new(None));
         let worker_latest_result = Arc::clone(&latest_result);
         let result_ready = Arc::new(tokio::sync::Notify::new());
@@ -73,6 +78,7 @@ impl VideoDecodeWorker {
                     worker_generation,
                     worker_failed_generation,
                     worker_primed,
+                    worker_prepared,
                     worker_latest_result,
                     worker_result_ready,
                     decoder,
@@ -89,6 +95,8 @@ impl VideoDecodeWorker {
             generation,
             failed_generation,
             primed_generation,
+            recovery_waiting:AtomicBool::new(false),
+            prepared_generation,
             latest_result,
             result_ready,
         })
@@ -99,7 +107,12 @@ impl VideoDecodeWorker {
     // Separate generation-tagged fault channel: a newer picture cannot overwrite it.
     pub(crate) fn reference_loss_pending(&self)->bool{!self.home&&self.failed_generation.load(Ordering::Acquire)==self.generation.load(Ordering::Acquire)}
 
+    pub(crate) fn automatic_recovery(&self)->bool{super::api_internal::enabled()}
+    pub(crate) fn recovery_accepts(&self,clean_idr:bool)->bool{
+        super::timing::recovery_admission(self.recovery_waiting.load(Ordering::Acquire),self.prepared_generation.load(Ordering::Acquire)==self.generation.load(Ordering::Acquire),clean_idr)
+    }
     pub fn submit_access_unit(&self, data: Vec<u8>, source_frame_duration_us: Option<u64>,clean_idr:bool,rtp_timestamp:u32,nal_mask:u32,encoded_size:Option<(u32,u32)>,feed_period_us:u64) -> bool {
+        if !self.recovery_accepts(clean_idr){return false;}
         let generation=self.generation.load(Ordering::Acquire);
         let primed=self.primed_generation.load(Ordering::Acquire)==generation;
         let pending_limit=super::timing::queue_limit(Some(feed_period_us),primed,clean_idr).max(if source_frame_duration_us.is_some_and(|p|(13_000..=20_000).contains(&p)){6}else{4});
@@ -119,7 +132,7 @@ impl VideoDecodeWorker {
             home:self.home,
         };
         match self.access_units.try_send(access_unit) {
-            Ok(()) => true,
+            Ok(()) => {if clean_idr&&self.recovery_waiting.swap(false,Ordering::AcqRel){crate::diagnostics::step("b445_recovery","CLEAN_IDR_ACCEPTED");}true},
             Err(TrySendError::Full(_)) => {
                 metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
                 false
@@ -129,14 +142,25 @@ impl VideoDecodeWorker {
     }
 
     pub fn reset_decoder(&self) {
+        if self.automatic_recovery(){metrics::METRICS.resets.fetch_add(1,Ordering::Relaxed);self.begin_resync();return;}
         self.generation.fetch_add(1, Ordering::AcqRel);
         metrics::METRICS.resets.fetch_add(1, Ordering::Relaxed);
         let _ = self.commands.send(DecoderCommand::Reset);
     }
 
     pub fn begin_resync(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        metrics::METRICS.resyncs.fetch_add(1, Ordering::Relaxed);
+        if self.automatic_recovery(){
+            // RTC is the sole producer. Coalesce loss reports before IDR admission.
+            if self.recovery_waiting.swap(true,Ordering::AcqRel){return;}
+            self.prepared_generation.store(u64::MAX,Ordering::Release);
+            let next=self.generation.fetch_add(1,Ordering::AcqRel).wrapping_add(1);
+            metrics::METRICS.resyncs.fetch_add(1,Ordering::Relaxed);
+            crate::diagnostics::step("b445_recovery","PREPARE_REQUESTED");
+            let _=self.commands.send(DecoderCommand::Prepare(next));
+        }else{
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            metrics::METRICS.resyncs.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -174,6 +198,7 @@ fn run_decode_loop(
     generation: Arc<AtomicU64>,
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
+    prepared_generation:Arc<AtomicU64>,
     latest_result: Arc<Mutex<Option<DecodeResult>>>,
     result_ready: Arc<tokio::sync::Notify>,
     initial_decoder: HwVideoDecoder,
@@ -185,7 +210,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B385_REFINED_30_B440_HOME_INTERNAL_60");
+    crate::diagnostics::step("decoder_pull_mode","B385_REFINED_30_B445_HYBRID_INTERNAL_60");
 
 
     loop {
@@ -193,6 +218,31 @@ fn run_decode_loop(
             recv(commands) -> command => match command {
                 Ok(DecoderCommand::Reset) => {
                     decoder = None;
+                    continue;
+                }
+                Ok(DecoderCommand::Prepare(g)) => {
+                    if g!=generation.load(Ordering::Acquire){continue;}
+                    let at=Instant::now();
+                    decoder=None;
+                    let created=HwVideoDecoder::new(config);
+                    let elapsed=at.elapsed().as_micros() as u64;
+                    if g!=generation.load(Ordering::Acquire){continue;}
+                    match created {
+                        Ok(mut fresh)=>{
+                            if !au_enabled{fresh.disable_au_normalization();}
+                            decoder=Some(fresh);pull_allowed=true;
+                            crate::diagnostics::step("b445_recovery",&format!("PREPARED generation={g} elapsed_us={elapsed}"));
+                        }
+                        Err(err)=>{
+                            // Do not deadlock waiting for an acknowledgement: existing
+                            // clean-IDR recreation is the automatic error recovery path.
+                            // Preserve native lease/poison checks in HwVideoDecoder::new.
+                            eprintln!("B445 early codec preparation failed: {err:#}");
+                            crate::diagnostics::step("b445_recovery",&format!("PREPARE_FAILED_RETRY_AT_IDR generation={g} elapsed_us={elapsed}"));
+                        }
+                    }
+                    prepared_generation.store(g,Ordering::Release);
+                    result_ready.notify_one();
                     continue;
                 }
                 Ok(DecoderCommand::Stop) | Err(_) => break,
@@ -352,12 +402,12 @@ fn decode_queued_access_unit(
             if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),left){d.pull_skipped(true);return;}
             std::thread::sleep(std::time::Duration::from_micros(left.min(2_000)));
         }
-    }else{std::thread::sleep(std::time::Duration::from_micros(delay));}
+    }else if delay>0{std::thread::sleep(std::time::Duration::from_micros(delay));}
     let actual_wait=wait_started.elapsed().as_micros() as u64;
     if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped(probe);return;}
     // Only speculative 30fps probes: let any already-published picture be
     // claimed before producing another. No change to proven 60fps pulls.
-    if probe&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){d.pull_output_busy();return;}
+    if (probe||(super::api_internal::enabled()&&period==16667))&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){d.pull_output_busy();return;}
     let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
     if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
     let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait)));

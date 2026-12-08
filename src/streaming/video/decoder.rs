@@ -318,7 +318,7 @@ struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u6
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
-        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B440"}else{"PUBLIC_B406"});
+        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B445"}else{"PUBLIC_B406"});
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
         crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();
@@ -360,14 +360,17 @@ impl HwVideoDecoder {
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
     pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64,home:bool,queued:usize)->Option<(u64,bool)>{
         if !self.ever_output||!self.normalize_au{return None;}
-        if let Some(delay)=self.home_internal_pull.delay(home,internal::enabled(),self.seq,self.pending.len(),period,raw,age,queued){return Some((delay,true));}
+        if internal::enabled()&&period==16667{
+            if let Some(plan)=super::timing::hybrid_internal_recovery(self.seq,self.pending.len(),period){return Some(plan);}
+            return self.home_internal_pull.delay(home,true,self.seq,self.pending.len(),period,raw,age,queued).map(|d|(d,true));
+        }
         self.probe.delay(self.seq,self.pending.len(),period,raw,age)
     }
     pub(super) fn pull_skipped(&mut self,probe:bool){self.pull_stats.skipped+=1;if probe{self.pull_stats.probe_skipped+=1;}}
     pub(super) fn pull_output_busy(&mut self){self.pull_skipped(true);self.pull_stats.probe_output_busy+=1;}
     pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64,probe:bool,delay:u64,wait_us:u64)->Result<Option<FrameTiming>>{
         if !self.ever_output||!self.normalize_au||self.generation_changed(generation)||self.pending.len()<=(if probe{1}else{2}){return Ok(None);}
-        let home_fast=probe&&delay==super::timing::HOME_INTERNAL_PULL_DELAY_US;
+        let home_fast=internal::enabled()&&probe&&delay==super::timing::HOME_INTERNAL_PULL_DELAY_US&&self.pending.len()==2;
         let started=Instant::now();let r=self.backend.pull_picture(target,self.last_input_pts);let elapsed=started.elapsed().as_micros() as u64;
         self.pull_stats.calls+=1;self.pull_stats.total_us+=elapsed;self.pull_stats.max_us=self.pull_stats.max_us.max(elapsed);
         if probe{self.pull_stats.probes+=1;if let Some(i)=super::timing::PROBE_DELAYS.iter().position(|&v|v==delay){self.pull_stats.arm_calls[i]+=1;self.pull_stats.arm_us[i]+=elapsed;self.pull_stats.arm_wait_us[i]+=wait_us;}}

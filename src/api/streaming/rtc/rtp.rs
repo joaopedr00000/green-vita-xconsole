@@ -410,15 +410,27 @@ impl VideoRtp {
         let period=self.cadence.period(self.source_frame_duration_us);
         let (feed_period_us,changed)=self.feed_cadence.observe(stats.source_frame_duration_us);
         if changed{crate::diagnostics::step("decoder_feed_cadence",if feed_period_us==33_333{"30_FPS"}else{"60_FPS"});}
+        if !worker.recovery_accepts(clean_idr){
+            // Preserve cadence observation, but never misclassify a deliberate
+            // recovery gate as queue overflow or submit a dependent AU.
+            self.waiting_for_keyframe=true;self.needs_clean_idr=true;
+            stats.dropped=stats.dropped.saturating_add(1);
+            *keyframe_requested=true;
+            if clean_idr{crate::diagnostics::step("b445_recovery","IDR_BEFORE_PREPARED_REQUEST_NEXT");}
+            return stats;
+        }
         if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
             // A saturated queue is not an AVCDEC error. Keep accepted AUs in order,
             // wait for IDR after a lost reference, and never increment generation here.
             stats.queue_rejected=stats.queue_rejected.saturating_add(1);
             let first=self.queue_recovery.rejected();
+            if worker.automatic_recovery(){
+                worker.begin_resync();self.waiting_for_keyframe=true;self.needs_clean_idr=true;
+            }
             self.overflow_count=self.overflow_count.saturating_add(1);
             let now=Instant::now();
             if self.last_overflow_log.is_none_or(|last|now.saturating_duration_since(last)>=std::time::Duration::from_secs(1)){
-                crate::diagnostics::step("decoder_queue","FULL_WAIT_IDR_NO_RESET");
+                crate::diagnostics::step("decoder_queue",if worker.automatic_recovery(){"FULL_PREPARE_WAIT_CLEAN_IDR"}else{"FULL_WAIT_IDR_NO_RESET"});
                 self.last_overflow_log=Some(now);
             }
             if first||unit.has_idr{*keyframe_requested=true;}

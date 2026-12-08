@@ -419,10 +419,11 @@ pub(crate) fn b429_recovery_60_floor(base:u64,period:u64,seq:u64,queued:usize,ag
  // pending PTS. Split get can try depth two without submitting another AU.
  // Use existing 8.5ms deadline reserve and never compete with queued input.
  pub(crate) const HOME_INTERNAL_PULL_DELAY_US:u64=2_000;
+ pub(crate) fn hybrid_internal_recovery(seq:u64,pending:usize,period:u64)->Option<(u64,bool)>{if seq>=16&&pending>=3&&period==16667{Some((if pending>=4{0}else{2000},false))}else{None}}
  #[derive(Default)]pub(crate) struct HomeInternalPull{next:u64,misses:u8}
  impl HomeInternalPull{
-  pub(crate) fn delay(&self,home:bool,internal:bool,seq:u64,pending:usize,period:u64,raw:Option<u64>,age:u64,queued:usize)->Option<u64>{
-   (home&&internal&&seq>=32&&seq>=self.next&&pending==2&&period==16_667&&raw.is_some_and(|p|(13_000..=20_000).contains(&p))&&pull_budget(period,age,queued,HOME_INTERNAL_PULL_DELAY_US)).then_some(HOME_INTERNAL_PULL_DELAY_US)
+  pub(crate) fn delay(&self,_home:bool,internal:bool,seq:u64,pending:usize,period:u64,raw:Option<u64>,age:u64,queued:usize)->Option<u64>{
+   (internal&&seq>=32&&seq>=self.next&&pending==2&&period==16_667&&raw.is_some_and(|p|(13_000..=20_000).contains(&p))&&pull_budget(period,age,queued,HOME_INTERNAL_PULL_DELAY_US)).then_some(HOME_INTERNAL_PULL_DELAY_US)
   }
   pub(crate) fn observe(&mut self,seq:u64,picture:bool,call_us:u64){
    if call_us>PULL_BUDGET_US{self.misses=5;self.next=seq.saturating_add(64);}
@@ -434,8 +435,17 @@ pub(crate) fn b429_recovery_60_floor(base:u64,period:u64,seq:u64,queued:usize,ag
  use super::*;
  #[test]fn isolated_and_bounded(){
  let p=HomeInternalPull::default();
- assert_eq!(p.delay(true,true,32,2,16667,Some(16667),5000,0),Some(2000));
- for (h,i,s,n,t,r,a,q) in [(false,true,32,2,16667,Some(16667),5000,0),(true,false,32,2,16667,Some(16667),5000,0),(true,true,31,2,16667,Some(16667),5000,0),(true,true,32,1,16667,Some(16667),5000,0),(true,true,32,2,33333,Some(33333),5000,0),(true,true,32,2,16667,None,5000,0),(true,true,32,2,16667,Some(16667),7000,0),(true,true,32,2,16667,Some(16667),5000,1)]{assert_eq!(p.delay(h,i,s,n,t,r,a,q),None);}
+ assert_eq!(p.delay(true,true,32,2,16667,Some(16667),5000,0),Some(2000));assert_eq!(p.delay(false,true,32,2,16667,Some(16667),5000,0),Some(2000));
+ for (h,i,s,n,t,r,a,q) in [(true,false,32,2,16667,Some(16667),5000,0),(true,true,31,2,16667,Some(16667),5000,0),(true,true,32,1,16667,Some(16667),5000,0),(true,true,32,2,33333,Some(33333),5000,0),(true,true,32,2,16667,None,5000,0),(true,true,32,2,16667,Some(16667),7000,0),(true,true,32,2,16667,Some(16667),5000,1)]{assert_eq!(p.delay(h,i,s,n,t,r,a,q),None);}
  }
  #[test]fn backoff(){let mut p=HomeInternalPull::default();p.observe(32,false,1000);assert_eq!(p.next,34);p.observe(34,false,1000);assert_eq!(p.next,38);p.observe(38,true,3000);assert_eq!(p.next,39);p.observe(39,true,9000);assert_eq!(p.next,103);}
+ }
+
+ // B445: recovery admission is generation tagged. Only a complete IDR after
+ // native preparation can reopen the producer. A failed preparation can use
+ // the old recreate-on-IDR path once; it is never treated as a successful prepare.
+ pub(crate) fn recovery_admission(waiting:bool,prepared:bool,clean_idr:bool)->bool{!waiting||(prepared&&clean_idr)}
+ #[cfg(test)]mod b445_tests{use super::*;
+ #[test]fn depth_recovery_independent_of_probe_backoff(){for n in [3,4,8,9,20]{assert_eq!(hybrid_internal_recovery(32,n,16667),Some((if n>=4{0}else{2000},false)));}for n in [0,1,2]{assert_eq!(hybrid_internal_recovery(32,n,16667),None);}assert_eq!(hybrid_internal_recovery(15,8,16667),None);assert_eq!(hybrid_internal_recovery(32,8,33333),None);}
+ #[test]fn only_ready_clean_idr(){for ready in [false,true]{for idr in [false,true]{assert!(recovery_admission(false,ready,idr));assert_eq!(recovery_admission(true,ready,idr),ready&&idr);}}}
  }
