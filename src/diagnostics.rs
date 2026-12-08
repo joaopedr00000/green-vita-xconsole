@@ -235,6 +235,8 @@ pub(crate) fn decoder_clean_start(skipped:u64,period:u64){write_record("decoder_
 pub(crate) fn decoder_cadence_input(seq:u64,pts:u64,period:u64,gap:u64,mask:u32,bytes:usize){write_record("decoder_empty_input",&format!("au={seq} pts90k={pts} period_us={period} submit_gap_us={gap} nal_mask=0x{mask:08x} bytes={bytes}"));}
 pub(crate) fn decoder_cadence_window(period:u64,over:u64,matched:u64,vcl:u64,other:u64){write_record("decoder_cadence_window",&format!("period_us={period} age_over_100ms={over} matched={matched} empty_vcl={vcl} empty_other={other}"));}
 
+pub(crate) fn decoder_prepare_info(ok:bool,generation:u64,elapsed_us:u64){let status=if ok{"PREPARED"}else{"PREPARE_FAILED_RETRY_AT_IDR"};write_record("b445_recovery",&format!("{status} generation={generation} elapsed_us={elapsed_us}"));}
+pub(crate) fn decoder_queue_recovered_after_prepare(rejected:u64){write_record("decoder_queue_recovered",&format!("rejected={rejected} generation_unchanged=false"));}
 pub(crate) fn decoder_queue_recovered(rejected:u64){write_record("decoder_queue_recovered",&format!("rejected={rejected} generation_unchanged=true"));}
 
 pub(crate) fn decoder_allocation_attempt(refs:u32,phy:bool,ok:bool,bytes:u32){write_record("decoder_allocation",&format!("refs={refs} phycont={phy} ok={ok} allocated_bytes={bytes}"));}

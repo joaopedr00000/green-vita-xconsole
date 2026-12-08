@@ -231,14 +231,14 @@ fn run_decode_loop(
                         Ok(mut fresh)=>{
                             if !au_enabled{fresh.disable_au_normalization();}
                             decoder=Some(fresh);pull_allowed=true;
-                            crate::diagnostics::step("b445_recovery",&format!("PREPARED generation={g} elapsed_us={elapsed}"));
+                            crate::diagnostics::decoder_prepare_info(true,g,elapsed);
                         }
                         Err(err)=>{
                             // Do not deadlock waiting for an acknowledgement: existing
                             // clean-IDR recreation is the automatic error recovery path.
                             // Preserve native lease/poison checks in HwVideoDecoder::new.
                             eprintln!("B445 early codec preparation failed: {err:#}");
-                            crate::diagnostics::step("b445_recovery",&format!("PREPARE_FAILED_RETRY_AT_IDR generation={g} elapsed_us={elapsed}"));
+                            crate::diagnostics::decoder_prepare_info(false,g,elapsed);
                         }
                     }
                     prepared_generation.store(g,Ordering::Release);

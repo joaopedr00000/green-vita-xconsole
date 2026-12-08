@@ -420,8 +420,8 @@ impl VideoRtp {
             return stats;
         }
         if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
-            // A saturated queue is not an AVCDEC error. Keep accepted AUs in order,
-            // wait for IDR after a lost reference, and never increment generation here.
+            // Public: drain accepted prefix. Internal: prepare once and await clean IDR.
+            // A saturated queue is not an AVCDEC error.
             stats.queue_rejected=stats.queue_rejected.saturating_add(1);
             let first=self.queue_recovery.rejected();
             if worker.automatic_recovery(){
@@ -443,7 +443,7 @@ impl VideoRtp {
             if unit.has_idr{crate::diagnostics::decoder_negotiated_info(w,h,unit.has_pps);}
         }
         if self.queue_recovery.accepted(unit.has_idr){
-            crate::diagnostics::decoder_queue_recovered(self.overflow_count);
+            if worker.automatic_recovery(){crate::diagnostics::decoder_queue_recovered_after_prepare(self.overflow_count);}else{crate::diagnostics::decoder_queue_recovered(self.overflow_count);}
             self.overflow_count=0;
         }
         if self.waiting_for_keyframe{
