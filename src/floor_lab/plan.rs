@@ -1,15 +1,15 @@
-//! B443: single fixed-reserve hybrid candidate, both transport policies.
+//! B444: single fixed-reserve hybrid candidate, both transport policies.
 pub const GROUPS:usize=2;
-pub const TOTAL:usize=14;
-pub fn count(group:usize)->usize{assert!(group<GROUPS);7}
+pub const TOTAL:usize=8;
+pub fn count(group:usize)->usize{assert!(group<GROUPS);4}
 pub fn group(i:usize)->(u64,bool){assert!(i<GROUPS);(4,i==1)}
-pub fn ordinal(group:usize,local:usize)->usize{group*7+local}
+pub fn ordinal(group:usize,local:usize)->usize{group*4+local}
 #[derive(Clone,Copy,Debug)]
 pub struct Case{pub name:&'static str,pub mode:u64,pub delay:u64,pub fps:u64,pub seconds:u64,pub burst:bool,pub loss:bool,pub bgr:bool}
 pub fn cases(group:usize)->Vec<Case>{
  assert!(group<GROUPS);
  let c=|name,mode,fps,seconds,loss|Case{name,mode,delay:2000,fps,seconds,burst:true,loss,bgr:false};
- vec![c("baseline60",9,60,45,false),c("hybrid60",17,60,120,false),c("baseline30",7,30,45,false),c("hybrid30",17,30,60,false),c("hybrid_mixed",20,60,90,false),c("hybrid_loss60",17,60,60,true),c("hybrid_loss30",17,30,60,true)]
+ vec![c("legacy_loss60",17,60,60,true),c("prepared_loss60",21,60,60,true),c("legacy_loss30",17,30,60,true),c("prepared_loss30",21,30,60,true)]
 }
 pub fn mixed(mode:u64)->bool{mode==20}
 pub fn frame_count(seconds:u64,fps:u64,mixed:bool)->u64{if mixed{4500}else{seconds*fps}}
@@ -52,7 +52,15 @@ pub fn latency_pass(fps:u64,mean:u64,p95:u64,p99:u64,coverage:u64,first:u64,last
  mean<limit&&p95<=p95lim&&p99<=p99lim&&coverage>=9900&&first_n>=fps*9&&last_n>=fps*9&&last<=first.saturating_add(5_000)&&max_bad<500_000&&peak<=4&&resets==0
 }
 #[cfg(test)]mod tests{use super::*;
- #[test]fn matrix(){let c=(0..GROUPS).flat_map(cases).collect::<Vec<_>>();assert_eq!(c.len(),TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),960);assert_eq!(group(0),(4,false));assert_eq!(group(1),(4,true));assert_eq!(ordinal(1,7),14);}
+ #[test]fn matrix(){let c=(0..GROUPS).flat_map(cases).collect::<Vec<_>>();assert_eq!(c.len(),TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),480);assert_eq!(group(0),(4,false));assert_eq!(group(1),(4,true));assert_eq!(ordinal(1,4),8);}
  #[test]fn cadence(){assert_eq!(frame_count(90,60,true),4500);assert_eq!(frame(1799,60,true,false),(29_983_333,16667,2_700_000));assert_eq!(frame(1800,60,true,false),(30_000_000,33333,2_703_000));assert_eq!(frame(2699,60,true,false),(59_966_666,33333,5_400_000));assert_eq!(frame(2700,60,true,false),(60_000_000,16667,5_401_500));assert_eq!(frame(4499,60,true,false).2,8_100_000);assert_eq!(phase(30_000_000),1);assert_eq!(phase(60_000_000),2);}
  #[test]fn criteria(){assert!(latency_pass(60,25000,50000,100000,9999,25000,26000,600,600,0,3,0));assert!(!latency_pass(60,199449,324999,343749,9971,40000,320000,600,600,1000000,20,0));assert!(latency_pass(30,40000,70000,100000,9999,40000,41000,300,300,0,3,0));assert!(!phase_pass(1,590,40000,70000,110000));assert!(phase_pass(1,599,40000,70000,110000));}
 }
+
+#[derive(Default)]pub struct RecoveryGate{pub waiting:bool,pub requests:u64,pub unexpected:u64,pub idr_not_ready:u64,pub accepted_idr:u64,pub overlaps:u64}
+impl RecoveryGate{
+ pub fn start(&mut self,unexpected:bool)->bool{if self.waiting{return false;}self.waiting=true;self.requests+=1;self.unexpected+=unexpected as u64;true}
+ pub fn allows(&mut self,idr:bool,ready:bool)->bool{if !self.waiting{return true;}if !idr{return false;}if !ready{self.idr_not_ready+=1;return false;}true}
+ pub fn accepted(&mut self,idr:bool){if self.waiting&&idr{self.waiting=false;self.accepted_idr+=1;}}
+}
+#[cfg(test)]mod recovery_tests{use super::*;#[test]fn single_request(){let mut g=RecoveryGate::default();assert!(g.start(false));assert!(!g.start(true));assert!(!g.allows(false,true));assert!(!g.allows(true,false));assert!(g.allows(true,true));g.accepted(true);assert!(!g.waiting);assert_eq!(g.requests,1);assert_eq!(g.accepted_idr,1);assert!(g.start(true));assert_eq!(g.unexpected,1);}}

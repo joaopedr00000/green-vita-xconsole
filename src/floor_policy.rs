@@ -15,6 +15,7 @@ impl Trace{const fn new()->Self{const Z:Cell=Cell{n:0,pictures:0,errors:0,sum_us
 static TRACE:Mutex<Trace>=Mutex::new(Trace::new());
 pub fn configure(mode:u64,fast:u64,slow:u64){
  MODE.store(mode,Relaxed);FAST.store(fast,Relaxed);SLOW.store(slow,Relaxed);reset_api_trace();
+ for a in [&PREPARE_N,&PREPARE_OK,&PREPARE_MAX_US,&RECREATE_N,&RECREATE_MAX_US]{a.store(0,Relaxed);}
  for a in [&PULL_CALLS,&PULL_PICTURES,&PULL_ERRORS,&PTS_ERRORS]{a.store(0,Relaxed);}
  *TRACE.lock().unwrap_or_else(|e|e.into_inner())=Trace::new();
 }
@@ -25,20 +26,20 @@ pub fn record_pull(depth:usize,phase:u64,elapsed:u64,picture:bool,error:bool){le
 pub fn record_lag(lag:u64){TRACE.lock().unwrap_or_else(|e|e.into_inner()).lag[lag.min(8)as usize]+=1;}
 pub fn skip(kind:u8){let mut t=TRACE.lock().unwrap_or_else(|e|e.into_inner());match kind{0=>t.skip_budget+=1,1=>t.skip_busy+=1,2=>t.skip_target+=1,_=>t.skip_input+=1}}
 pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)->u64{
- let pct=match (mode,period){(1|13|14|15|16|17|18|19|20,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
+ let pct=match (mode,period){(1|13|14|15|16|17|18|19|20|21,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
  if seq>=16&&queued>=1&&age>=period{base.min(period*pct/100)}else{base}
 }
 pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{recovery_floor(base,period,seq,queued,age,MODE.load(Relaxed))}
 // Lab-only capacity controls. Baseline stays byte-for-byte equivalent
 // to the original admission limit, even though the underlying channel is 10.
 pub fn queue_limit_for(base:usize,period:u64,mode:u64)->usize{
- match (period,mode){(16667,1|5|6|7|8|9|13|14|15|16|17|18|19|20)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
+ match (period,mode){(16667,1|5|6|7|8|9|13|14|15|16|17|18|19|20|21)=>base.max(8),(16667,10)=>base.max(10),(33333,11)=>base.max(6),_=>base}
 }
 pub fn queue_limit(base:usize,period:u64)->usize{queue_limit_for(base,period,MODE.load(Relaxed))}
 pub fn forced_depth()->usize{if matches!(MODE.load(Relaxed),3|14){1}else{2}}
 pub fn choose(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,mode:u64,fast:u64,slow:u64,phase:u64)->Option<(u64,bool)>{
  if mode==1{return None;}
- if matches!(mode,17|18|19|20){return hybrid_plan(original,seq,pending,period,raw,fast,true);}
+ if matches!(mode,17|18|19|20|21){return hybrid_plan(original,seq,pending,period,raw,fast,true);}
  if matches!(mode,14|15|16){
   if seq<32{return None;}
   let target=if mode==14{1}else{2};
@@ -87,7 +88,7 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
  pub fn lifecycle(rc:i32){if rc<0{API_LIFECYCLE_ERRORS.fetch_add(1,Relaxed);}}
 
  // Fixed delays after the ordinary get; existing worker deadline guard stays active.
- pub fn adaptive()->bool{matches!(MODE.load(Relaxed),16|17|18|19|20)}
+ pub fn adaptive()->bool{matches!(MODE.load(Relaxed),16|17|18|19|20|21)}
  #[derive(Default)]pub struct Adaptive{next:u64,misses:u8}
  impl Adaptive{
   pub fn ready(&self,seq:u64)->bool{seq>=self.next}
@@ -105,7 +106,7 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
 
  // B442: never suppress the older >=3 recovery path because depth-two
  // speculation is backing off. Use one get per submitted AU, real input first.
- pub fn hybrid()->bool{matches!(MODE.load(Relaxed),17|18|19|20)}
+ pub fn hybrid()->bool{matches!(MODE.load(Relaxed),17|18|19|20|21)}
  pub fn watchdog()->bool{MODE.load(Relaxed)==19}
  pub fn dynamic_budget()->bool{matches!(MODE.load(Relaxed),18|19)}
  pub fn hybrid_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,raw:Option<u64>,delay:u64,ready:bool)->Option<(u64,bool)>{
@@ -130,3 +131,13 @@ pub fn pull_plan(original:Option<(u64,bool)>,seq:u64,pending:usize,period:u64,ra
  }
 
 #[cfg(test)]mod b443_tests{use super::*;#[test]fn keep_thirty_policy(){for p in [None,Some((2000,false)),Some((12000,true))]{assert_eq!(hybrid_plan(p,80,2,33333,Some(33333),2000,false),p);}assert_eq!(hybrid_plan(None,80,4,16667,Some(16667),2000,false),Some((0,false)));}}
+
+pub fn early_prepare()->bool{MODE.load(Relaxed)==21}
+pub static PREPARE_N:AtomicU64=AtomicU64::new(0);
+pub static PREPARE_OK:AtomicU64=AtomicU64::new(0);
+pub static PREPARE_MAX_US:AtomicU64=AtomicU64::new(0);
+pub static RECREATE_N:AtomicU64=AtomicU64::new(0);
+pub static RECREATE_MAX_US:AtomicU64=AtomicU64::new(0);
+pub fn record_prepare(us:u64,ok:bool){PREPARE_N.fetch_add(1,Relaxed);PREPARE_OK.fetch_add(ok as u64,Relaxed);PREPARE_MAX_US.fetch_max(us,Relaxed);}
+pub fn record_recreate(us:u64){RECREATE_N.fetch_add(1,Relaxed);RECREATE_MAX_US.fetch_max(us,Relaxed);}
+#[cfg(test)]mod b444_tests{use super::*;#[test]fn identical_hybrid(){for p in [16667,33333]{for n in 0..10{let old=Some((3000,true));assert_eq!(choose(old,40,n,p,Some(p),17,2000,2000,4000),choose(old,40,n,p,Some(p),21,2000,2000,4000));assert_eq!(queue_limit_for(6,p,17),queue_limit_for(6,p,21));assert_eq!(recovery_floor(15000,p,40,3,50000,17),recovery_floor(15000,p,40,3,50000,21));}}}}

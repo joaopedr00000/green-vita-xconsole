@@ -64,7 +64,7 @@ fn main()->anyhow::Result<()>{
             unsafe extern "C"{fn sceAppMgrLoadExec(path:*const std::ffi::c_char,argv:*const *mut std::ffi::c_char,opt:*const std::ffi::c_void)->i32;}
             let rc=unsafe{sceAppMgrLoadExec(c"app0:eboot.bin".as_ptr(),std::ptr::null(),std::ptr::null())};
             // On failure, checkpoints remain. Relaunch manually to resume.
-            eprintln!("B443 auto restart returned {rc:#x}; reopen laboratory");
+            eprintln!("B444 auto restart returned {rc:#x}; reopen laboratory");
         }
     }
     Ok(())

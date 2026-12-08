@@ -26,6 +26,7 @@ struct QueuedAccessUnit {
 
 enum DecoderCommand {
     Reset,
+    Prepare(u64),
     Stop,
 }
 
@@ -39,6 +40,7 @@ pub struct VideoDecodeWorker {
     generation: Arc<AtomicU64>,
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
+    prepared_generation:Arc<AtomicU64>,
     pub(crate) latest_result: Arc<Mutex<Option<DecodeResult>>>,
     pub(crate) result_ready: Arc<tokio::sync::Notify>,
 }
@@ -57,6 +59,8 @@ impl VideoDecodeWorker {
         let worker_failed_generation=Arc::clone(&failed_generation);
         let primed_generation=Arc::new(AtomicU64::new(u64::MAX));
         let worker_primed=Arc::clone(&primed_generation);
+        let prepared_generation=Arc::new(AtomicU64::new(u64::MAX));
+        let worker_prepared=Arc::clone(&prepared_generation);
         let latest_result = Arc::new(Mutex::new(None));
         let worker_latest_result = Arc::clone(&latest_result);
         let result_ready = Arc::new(tokio::sync::Notify::new());
@@ -74,6 +78,7 @@ impl VideoDecodeWorker {
                     worker_generation,
                     worker_failed_generation,
                     worker_primed,
+                    worker_prepared,
                     worker_latest_result,
                     worker_result_ready,
                     decoder,
@@ -91,6 +96,7 @@ impl VideoDecodeWorker {
             generation,
             failed_generation,
             primed_generation,
+            prepared_generation,
             latest_result,
             result_ready,
         })
@@ -136,6 +142,13 @@ impl VideoDecodeWorker {
         let _ = self.commands.send(DecoderCommand::Reset);
     }
 
+    pub(crate) fn prepare_resync(&self){
+        self.prepared_generation.store(u64::MAX,Ordering::Release);
+        let next=self.generation.fetch_add(1,Ordering::AcqRel).wrapping_add(1);
+        metrics::METRICS.resyncs.fetch_add(1,Ordering::Relaxed);
+        let _=self.commands.send(DecoderCommand::Prepare(next));
+    }
+    pub(crate) fn resync_prepared(&self)->bool{self.prepared_generation.load(Ordering::Acquire)==self.generation.load(Ordering::Acquire)}
     pub fn begin_resync(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
         metrics::METRICS.resyncs.fetch_add(1, Ordering::Relaxed);
@@ -177,6 +190,7 @@ fn run_decode_loop(
     generation: Arc<AtomicU64>,
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
+    prepared_generation:Arc<AtomicU64>,
     latest_result: Arc<Mutex<Option<DecodeResult>>>,
     result_ready: Arc<tokio::sync::Notify>,
     initial_decoder: HwVideoDecoder,
@@ -196,6 +210,19 @@ fn run_decode_loop(
             recv(commands) -> command => match command {
                 Ok(DecoderCommand::Reset) => {
                     decoder = None;
+                    continue;
+                }
+                Ok(DecoderCommand::Prepare(g)) => {
+                    if g!=generation.load(Ordering::Acquire){continue;}
+                    let at=Instant::now();
+                    decoder=None;
+                    let created=HwVideoDecoder::new(config);
+                    crate::floor_policy::record_prepare(at.elapsed().as_micros() as u64,created.is_ok());
+                    if g!=generation.load(Ordering::Acquire){continue;}
+                    match created {
+                        Ok(mut fresh)=>{if !au_enabled{fresh.disable_au_normalization();}decoder=Some(fresh);pull_allowed=true;prepared_generation.store(g,Ordering::Release);}
+                        Err(err)=>{publish_result(&latest_result,&result_ready,Err(format!("early decoder preparation failed: {err:#}")));}
+                    }
                     continue;
                 }
                 Ok(DecoderCommand::Stop) | Err(_) => break,
@@ -276,7 +303,9 @@ fn decode_queued_access_unit(
     }
     if decoder.is_none() {
         if !access_unit.clean_idr {return;}
-        match HwVideoDecoder::new(config) {
+        let at=Instant::now();let created=HwVideoDecoder::new(config);
+        crate::floor_policy::record_recreate(at.elapsed().as_micros() as u64);
+        match created {
             Ok(mut new_decoder) => {
                 if !*au_enabled{new_decoder.disable_au_normalization();}
                 *decoder=Some(new_decoder);
