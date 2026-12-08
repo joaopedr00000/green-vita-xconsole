@@ -69,7 +69,7 @@ jobs:
       - name: Derive and verify direct-update package
         run: |
           set -euo pipefail
-          grep -q '^version = "0.3.10-beta.3"$' Cargo.toml
+          grep -Fqx 'version = "0.3.10-beta.4"' Cargo.toml
           python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.10-beta.4 release/green-vita-update-v2.bin
           cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update-v2.bin v0.3.10-beta.4
           cd release
