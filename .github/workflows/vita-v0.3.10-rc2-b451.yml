@@ -1,0 +1,144 @@
+name: GreenVita B451 - RC2 build and verified prerelease
+on:
+  push:
+    branches: [vita-v0.3.10-rc2-b451]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: greenvita-0310-rc2-b451
+  cancel-in-progress: true
+jobs:
+  signaling-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustc --edition=2024 --test src/api_xbox/region.rs -o /tmp/region-tests && /tmp/region-tests
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/signaling-tests/Cargo.toml
+      - run: cargo test --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml
+  build:
+    needs: signaling-tests
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          path: modern
+      - name: Test modern Annex-B normalization and cadence
+        working-directory: modern
+        run: |
+          rustc --edition=2024 --test src/streaming/video/au_normalize.rs -o /tmp/au-normalize-tests && /tmp/au-normalize-tests
+          rustc --edition=2024 --test src/streaming/video/timing.rs -o /tmp/stream-timing-tests && /tmp/stream-timing-tests
+          rustc --edition=2024 --test src/streaming/policy.rs -o /tmp/policy-tests && /tmp/policy-tests
+          rustc --edition=2024 --test src/diagnostics/archive.rs -o /tmp/archive-tests && /tmp/archive-tests
+          rustc --edition=2024 --test src/storage_migration.rs -o /tmp/migration-tests && /tmp/migration-tests
+          rustc --edition=2024 --test src/streaming/benchmark.rs -o /tmp/benchmark-tests && /tmp/benchmark-tests
+          if grep -R -nE 'ux0:/?data/(xcloud-rust|gv-original)' src --include='*.rs' --exclude=storage_migration.rs --exclude=bitrate.rs; then exit 1; fi
+          if grep -nE 'ux0:/?data/(xcloud-rust|gv-original)' src/api/streaming/rtc/bitrate.rs | grep -v 'fn hint_path(profile:StreamProfile)'; then exit 1; fi
+          if grep -R -nE 'crate::legacy|SettingsRow::Legacy|Command::Legacy|legacy_confirm|legacy_yes|legacy_status' src --include='*.rs'; then exit 1; fi
+      - name: Build Modern-only VPK
+        working-directory: modern
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GREEN_VITA_BUILD: "451"
+          GV_STREAM_ENGINE: modern
+          GV_BINARY_COMMIT: ${{ github.sha }}
+        run: |
+          set -eu
+          test "$GREEN_VITA_BUILD" = "451"
+          test ! -e static/legacy.self
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          import zipfile,hashlib
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              assert b"GREENVITA\0" in z.read("sce_sys/param.sfo")
+              assert not any(n.lower().endswith("legacy.self") for n in z.namelist())
+              assert len(z.read("eboot.bin"))>100000
+          Path("../green-vita.vpk").write_bytes(p.read_bytes())
+          PY
+      - name: Upload verified VPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-RC2-B451
+          path: green-vita.vpk
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/vita-v0.3.10-rc2-b451'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: GreenVita-RC2-B451
+          path: release
+      - name: Verify direct-update compatibility with stable and internal test builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.3.9 --pattern green-vita.vpk --dir b434
+          gh release download v0.3.10-beta.5 --pattern green-vita.vpk --dir b440
+          python3 - <<'PY'
+          import hashlib, zipfile, struct
+          def inspect(path):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  s=z.read('sce_sys/param.sfo')
+                  assert s[:4]==b'\0PSF'
+                  assert len(z.read('eboot.bin'))>100000
+                  keys,data,count=struct.unpack_from('<III',s,8)
+                  values={}
+                  for i in range(count):
+                      k,fmt,n,maxlen,off=struct.unpack_from('<HHIII',s,20+16*i)
+                      key=s[keys+k:s.index(b'\0',keys+k)].decode()
+                      values[key]=s[data+off:data+off+n].rstrip(b'\0')
+                  assert values['TITLE_ID']==b'GREENVITA'
+                  ver=values['APP_VER'].decode()
+                  assert len(ver)==5 and ver[2]=='.' and ver.replace('.','').isdigit()
+                  resources={n:hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if not n.endswith('/') and n not in ('sce_sys/param.sfo','eboot.bin')}
+                  return ver,resources
+          ver,new=inspect('release/green-vita.vpk')
+          for build in ['b434','b440']:
+              oldver,old=inspect(build+'/green-vita.vpk')
+              assert old==new,build+' resources differ'
+              assert ver>=oldver,build+' APP_VER downgrade'
+              print(build,'resource and APP_VER compatibility verified',oldver,'->',ver)
+          PY
+      - name: Derive and verify direct-update package
+        run: |
+          set -euo pipefail
+          grep -Fqx 'version = "0.3.10-beta.6"' Cargo.toml
+          python3 scripts/make-direct-update.py release/green-vita.vpk v0.3.10-beta.6 release/green-vita-update-v2.bin
+          cargo run --target x86_64-unknown-linux-gnu --manifest-path scripts/updater-tests/Cargo.toml --bin verify-package -- release/green-vita-update-v2.bin v0.3.10-beta.6
+          cd release
+          sha256sum green-vita.vpk > green-vita.vpk.sha256
+          sha256sum green-vita-update-v2.bin > green-vita-update-v2.bin.sha256
+      - name: Publish public experimental prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.3.10-beta.6 >/dev/null 2>&1; then
+            echo 'Release already exists; refusing overwrite.'
+            exit 1
+          fi
+          gh release create v0.3.10-beta.6 release/green-vita.vpk release/green-vita.vpk.sha256 release/green-vita-update-v2.bin release/green-vita-update-v2.bin.sha256 --target "$GITHUB_SHA" --title "GreenVita v0.3.10 RC2 — 30 FPS stability (B451)" --notes-file docs/releases/v0.3.10-rc2-b451.md --prerelease --latest=false
+          gh release view v0.3.10-beta.6 --json url,isDraft,isPrerelease,assets > release-info.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('release-info.json'))
+          assert not r['isDraft'] and r['isPrerelease']
+          assert {a['name'] for a in r['assets']} == {'green-vita.vpk','green-vita.vpk.sha256','green-vita-update-v2.bin','green-vita-update-v2.bin.sha256'}
+          print(r['url'])
+          PY
