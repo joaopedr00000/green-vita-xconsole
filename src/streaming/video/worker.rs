@@ -210,7 +210,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B450_RC1_PULL16_30_PACE75_HYBRID60");
+    crate::diagnostics::step("decoder_pull_mode","B451_RC2_ADAPTIVE30_DEPTH_DRAIN_HYBRID60");
 
 
     loop {
@@ -392,25 +392,33 @@ fn decode_queued_access_unit(
     let period=access_unit.feed_period_us;
     let age=||access_unit.queued_at.elapsed().as_micros() as u64;
     let Some((delay,probe))=d.pull_plan(period,access_unit.source_duration_us,age(),access_unit.home,access_units.len())else{return;};
-    if !pull_budget(period,age(),access_units.len(),delay){d.pull_skipped(probe);return;}
+    if !pull_budget(period,age(),access_units.len(),delay){d.rc30_skip(period,0);d.pull_skipped(probe);return;}
     let wait_started=Instant::now();
     if probe{
         // Cancel long speculative waits as soon as real input arrives. No spin.
         loop{
             let left=delay.saturating_sub(wait_started.elapsed().as_micros() as u64);
             if left==0{break;}
-            if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),left){d.pull_skipped(true);return;}
+            if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),left){d.rc30_skip(period,0);d.pull_skipped(true);return;}
             std::thread::sleep(std::time::Duration::from_micros(left.min(2_000)));
         }
     }else if delay>0{std::thread::sleep(std::time::Duration::from_micros(delay));}
     let actual_wait=wait_started.elapsed().as_micros() as u64;
-    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.pull_skipped(probe);return;}
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0){d.rc30_skip(period,0);d.pull_skipped(probe);return;}
     // Only speculative 30fps probes: let any already-published picture be
     // claimed before producing another. No change to proven 60fps pulls.
-    if (probe||(super::api_internal::enabled()&&period==16667))&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){d.pull_output_busy();return;}
-    let Some(target)=direct_output.try_lock_pull_target()else{d.pull_skipped(probe);return;};
-    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.pull_skipped(probe);return;}
-    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait)));
+    if (probe||(super::api_internal::enabled()&&period==16667))&&latest_result.try_lock().map_or(true,|slot|slot.is_some()){
+        // Only 30fps depth recovery gets one bounded opportunity for the
+        // renderer to claim the ordinary picture. Never hold a texture here.
+        if d.rc30_recovering(period)&&access_unit.generation==generation.load(Ordering::Acquire)&&pull_budget(period,age(),access_units.len(),1000){
+            std::thread::sleep(std::time::Duration::from_micros(1000));
+            if latest_result.try_lock().map_or(true,|slot|slot.is_some()){d.rc30_skip(period,1);d.pull_output_busy();return;}
+        }else{d.rc30_skip(period,1);d.pull_output_busy();return;}
+    }
+    if period==33333&&d.rc_active()&&(access_unit.generation!=generation.load(Ordering::Acquire)||!pull_budget(period,age(),access_units.len(),0)){d.rc30_skip(period,0);d.pull_skipped(probe);return;}
+    let Some(target)=direct_output.try_lock_pull_target()else{d.rc30_skip(period,2);d.pull_skipped(probe);return;};
+    if access_unit.generation!=generation.load(Ordering::Acquire)||!access_units.is_empty(){d.rc30_skip(period,3);d.pull_skipped(probe);return;}
+    let pulled=catch_unwind(AssertUnwindSafe(||d.pull(target.target(),access_unit.generation,probe,delay,actual_wait,period)));
     match pulled{
         Ok(Ok(Some(t))) if t.generation==generation.load(Ordering::Acquire)=>{
             let done=Instant::now();metrics::METRICS.decoded.fetch_add(1,Ordering::Relaxed);
