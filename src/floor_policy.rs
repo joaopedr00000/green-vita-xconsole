@@ -30,7 +30,7 @@ pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)
  let pct=match (mode,period){(1|13|14|15|16|17|18|19|20|21,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
  if seq>=16&&queued>=1&&age>=period{base.min(period*pct/100)}else{base}
 }
-pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{let mode=MODE.load(Relaxed);let floor=recovery_floor(base,period,seq,queued,age,mode);ultra_floor(floor,period,seq,mode)}
+pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{let mode=MODE.load(Relaxed);let floor=recovery_floor(base,period,seq,queued,age,mode);if mode==119&&period==16667&&seq>=16{floor.min(period*adaptive_pace(queued,age,period)/100)}else{ultra_floor(floor,period,seq,mode)}}
 // Lab-only capacity controls. Baseline stays byte-for-byte equivalent
 // to the original admission limit, even though the underlying channel is 10.
 pub fn queue_limit_for(base:usize,period:u64,mode:u64)->usize{
@@ -147,10 +147,10 @@ pub fn record_recreate(us:u64){RECREATE_N.fetch_add(1,Relaxed);RECREATE_MAX_US.f
 
  // B446: no codec/API or queue capacity changes. Steady non-IDR spacing
  // only; inherited 60%-floor backlog recovery, startup and 30fps unchanged.
- pub fn ultra(mode:u64)->bool{(100..=115).contains(&mode)}
- pub fn pace_pct(mode:u64)->u64{if ultra(mode){[90,85,80,75][((mode-100)&3)as usize]}else{90}}
- pub fn immediate(mode:u64)->bool{ultra(mode)&&((mode-100)&4)!=0}
- pub fn refined(mode:u64)->bool{ultra(mode)&&((mode-100)&8)!=0}
+ pub fn ultra(mode:u64)->bool{(100..=122).contains(&mode)}
+ pub fn pace_pct(mode:u64)->u64{match mode{100..=115=>[90,85,80,75][((mode-100)&3)as usize],116=>70,117=>65,118=>60,119..=122=>75,_=>90}}
+ pub fn immediate(mode:u64)->bool{mode==120||((100..=115).contains(&mode)&&((mode-100)&4)!=0)}
+ pub fn refined(mode:u64)->bool{(100..=115).contains(&mode)&&((mode-100)&8)!=0}
  pub fn ultra_floor(base:u64,period:u64,seq:u64,mode:u64)->u64{
   if ultra(mode)&&period==16667&&seq>=16{base.min(period*pace_pct(mode)/100)}else{base}
  }
@@ -158,3 +158,8 @@ pub fn record_recreate(us:u64){RECREATE_N.fetch_add(1,Relaxed);RECREATE_MAX_US.f
  #[test]fn candidate_matrix(){for m in 100..=115{assert_eq!(queue_limit_for(6,16667,m),8);assert_eq!(recovery_floor(15000,16667,32,1,20000,m),10000);assert_eq!(ultra_floor(10000,16667,32,m),10000);assert_eq!(ultra_floor(20000,16667,0,m),20000);assert_eq!(ultra_floor(29999,33333,32,m),29999);assert_eq!(choose(None,32,4,16667,Some(16667),m,2000,2000,0),Some((0,false)));}assert_eq!(ultra_floor(15000,16667,32,101),14166);assert_eq!(ultra_floor(15000,16667,32,102),13333);assert_eq!(ultra_floor(15000,16667,32,103),12500);assert!(immediate(104));assert!(!immediate(108));assert!(refined(108));}
  #[test]fn conservative_reserve(){let mut b=Budget::default();assert_eq!(b.refined_reserve(),7000);b.observe(4200);assert_eq!(b.refined_reserve(),7000);b.observe(9000);assert_eq!(b.refined_reserve(),11000);assert!(!within_budget(16667,6000,0,0,b.refined_reserve()));assert!(!within_budget(16667,0,1,0,7000));}
  }
+
+// B447: keep 30fps/startup and inherited backlog recovery unchanged.
+pub fn adaptive_pace(queued:usize,age:u64,period:u64)->u64{if queued>=2{65}else if queued>=1&&age>=period/2{70}else{75}}
+pub fn present_gate(mode:u64,fps:u64)->u64{if mode==13||immediate(mode){0}else if fps==60{match mode{121=>5000,122=>2000,_=>10000}}else{12000}}
+#[cfg(test)]mod b447_tests{use super::*;#[test]fn modes(){for m in 116..=122{assert!(ultra(m));assert_eq!(queue_limit_for(6,16667,m),8);assert_eq!(ultra_floor(30000,33333,32,m),30000);assert_eq!(ultra_floor(20000,16667,0,m),20000);assert_eq!(recovery_floor(15000,16667,32,1,20000,m),10000);assert!(!refined(m));}assert_eq!(ultra_floor(15000,16667,32,116),11666);assert_eq!(ultra_floor(15000,16667,32,117),10833);assert_eq!(ultra_floor(15000,16667,32,118),10000);assert_eq!(adaptive_pace(0,0,16667),75);assert_eq!(adaptive_pace(1,10000,16667),70);assert_eq!(adaptive_pace(2,0,16667),65);assert_eq!(present_gate(120,60),0);assert_eq!(present_gate(121,60),5000);assert_eq!(present_gate(122,60),2000);assert_eq!(present_gate(103,60),10000);}}
