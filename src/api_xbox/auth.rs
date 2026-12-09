@@ -551,16 +551,90 @@ impl MsalAuth {
         } else {
             &[("x-gssv-client", "XboxComBrowser")]
         };
-        let response: StreamingTokenResponse = self
-            .post_json(
-                format!("https://{offering}.gssv-play-prod.xboxlive.com/v2/login/user"),
-                headers,
-                &body,
-                &format!("streaming token (offering {offering})"),
-            )
-            .await?;
+        // Dedicated GSSV client: never forward credentials or regional headers
+        // across redirects. Only the fixed Xbox login origins are used.
+        let client=Client::builder().timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none()).build()?;
+        let url=format!("https://{offering}.gssv-play-prod.xboxlive.com/v2/login/user");
+        let (stage,retry)=match offering{
+            "xhome"=>("auth_xhome",true),"xgpuweb"=>("auth_cloud",true),
+            "xgpuwebf2p"=>("auth_f2p",false),"xgpuconsole"=>("auth_console_optional",false),
+            _=>bail!("unexpected streaming offering"),
+        };
+        let mut request=client.post(&url).json(&body);
+        for (k,v) in headers{request=request.header(*k,*v);}
+        let mut response=self.send_startup_request(request.try_clone().context("GSSV request not replayable")?,stage,retry).await?;
+        if response.status().is_success(){return response.json::<StreamingTokenResponse>().await.context("GSSV response decode failed")?.into_credentials();}
+        let mut status=response.status();
+        // Normal login is always first. Exact HTTP 403/InvalidCountry only;
+        // no retry of account, entitlement, device or generic HTTP failures.
+        for (label,ip) in super::region::B452_REGION_HINTS{
+            if status.as_u16()!=403{break;}
+            let mut data=Vec::new();
+            while let Some(chunk)=response.chunk().await.context("GSSV error response read failed")?{
+                if chunk.len()>16384usize.saturating_sub(data.len()){bail!("GSSV {offering} rejected with {status}; oversized error body");}
+                data.extend_from_slice(&chunk);
+            }
+            let parsed=serde_json::from_slice::<serde_json::Value>(&data).ok();
+            let code=parsed.as_ref().and_then(|v|v.get("code").or_else(||v.get("error").and_then(|e|e.get("code")))).and_then(|v|v.as_str());
+            if !super::region::b452_invalid_country(status.as_u16(),code){break;}
+            crate::diagnostics::regional_login(offering,label,"RETRY_INVALID_COUNTRY");
+            let req=request.try_clone().context("GSSV request not replayable")?.header("X-Forwarded-For",ip);
+            response=self.send_startup_request(req,stage,false).await?;
+            status=response.status();
+            if status.is_success(){
+                crate::diagnostics::regional_login(offering,label,"ACCEPTED");
+                return response.json::<StreamingTokenResponse>().await.context("GSSV response decode failed")?.into_credentials();
+            }
+            crate::diagnostics::regional_login(offering,label,"REJECTED");
+        }
+        bail!("streaming token (offering {offering}) rejected with {status}")
+    }
 
-        response.into_credentials()
+    // Probe only advertised cloud origins, without any authentication header.
+    // Two independent HTTPS HEAD samples; rank by average plus spread.
+    // Bounded in parallel, not a measurement of WebRTC/media RTT.
+    async fn select_cloud_regions(cloud:&mut EndpointCredentials,f2p:&mut Option<EndpointCredentials>,console:&mut Option<EndpointCredentials>){
+        let offers=[Some(&*cloud),f2p.as_ref(),console.as_ref()];
+        let mut hosts=Vec::<String>::new();
+        for offer in offers.into_iter().flatten(){
+            for host in std::iter::once(&offer.default_host).chain(offer.regions.iter().map(|r|&r.host)){
+                if super::region::cloud_probe_origin(host).is_some()&&!hosts.contains(host){hosts.push(host.clone());}
+            }
+        }
+        // Always include all advertised defaults before truncating.
+        let mut first=Vec::new();
+        for offer in [Some(&*cloud),f2p.as_ref(),console.as_ref()].into_iter().flatten(){
+            if super::region::cloud_probe_origin(&offer.default_host).is_some()&&!first.contains(&offer.default_host){first.push(offer.default_host.clone());}
+        }
+        for h in hosts{if !first.contains(&h){first.push(h);}}
+        first.truncate(10);
+        let mut jobs=Vec::new();
+        for host in first{
+            jobs.push(tokio::spawn(async move{
+                let mut times=[0u64;2];
+                for sample in &mut times{
+                    let client=Client::builder().timeout(Duration::from_millis(1800))
+                      .redirect(reqwest::redirect::Policy::none()).build().ok()?;
+                    let start=Instant::now();
+                    let response=client.head(&host).send().await.ok()?;
+                    if response.status().is_server_error()||response.status().is_redirection(){return None;}
+                    *sample=start.elapsed().as_millis().min(10000) as u64;
+                }
+                crate::diagnostics::regional_probe(&host,times);
+                Some((host,super::region::b452_probe_score(times)))
+            }));
+        }
+        let mut scores=Vec::new();
+        for job in jobs{if let Ok(Some(score))=job.await{scores.push(score);}}
+        for (label,offer) in [("xgpuweb",Some(cloud)),("xgpuwebf2p",f2p.as_mut()),("xgpuconsole",console.as_mut())]{
+            if let Some(offer)=offer{
+                if let Some(host)=super::region::b452_best_host(&offer.default_host,offer.regions.iter().map(|r|r.host.as_str()),&scores){
+                    offer.host=host;
+                    crate::diagnostics::regional_selected(label,&offer.host,offer.host==offer.default_host);
+                }
+            }
+        }
     }
 
     pub async fn fetch_streaming_credentials_and_profile(&mut self) -> Result<(StreamingCredentials,Option<XboxProfile>)> {
@@ -589,7 +663,7 @@ impl MsalAuth {
         crate::diagnostics::step("xgpuconsole_token", "ATTEMPTING");
         // Silently probe the console offering. A refusal must never prevent the
         // unmodified xgpuweb / xgpuwebf2p flow from authenticating.
-        let console_cloud = match self.streaming_token(&gssv_token, "xgpuconsole").await {
+        let mut console_cloud = match self.streaming_token(&gssv_token, "xgpuconsole").await {
             Ok(credentials) => {
                 crate::diagnostics::step("xgpuconsole_token", "ACCEPTED_NOT_HARDWARE_PROOF");
                 eprintln!("xgpuconsole token accepted; console session is not yet validated");
@@ -605,12 +679,13 @@ impl MsalAuth {
         let primary = self.streaming_token(&gssv_token, "xgpuweb").await;
         let f2p = self.streaming_token(&gssv_token, "xgpuwebf2p").await;
 
-        let (cloud, cloud_f2p) = match (primary, f2p) {
+        let (mut cloud, mut cloud_f2p) = match (primary, f2p) {
             (Ok(cloud), f2p) => (cloud, f2p.ok()),
             (Err(_), Ok(f2p)) => (f2p, None),
             (Err(error), Err(_)) => return Err(error),
         };
 
+        Self::select_cloud_regions(&mut cloud,&mut cloud_f2p,&mut console_cloud).await;
         crate::diagnostics::step("xgpuweb_token", "AVAILABLE");
         Ok(StreamingCredentials {
             home,
