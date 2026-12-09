@@ -389,7 +389,7 @@ pub async fn run(mut app: App) -> Result<()> {
         }
         // Only reuse a prepared overlay whose texture delta has already been
         // consumed. At most one direct presentation before servicing the app.
-        let direct_wake=mode==2 && live_pacing && reuse;
+        let direct_wake=mode==2 && live_pacing && reuse; // RC: existing immediate-ready wake, preserve UI/input guards.
         let frame_deadline = loop_started_at + TARGET_FRAME_TIME;
         if Instant::now() < frame_deadline {
             while Instant::now() < frame_deadline {
