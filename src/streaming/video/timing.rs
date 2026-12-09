@@ -463,3 +463,80 @@ pub(crate) fn rc_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,idr:bool
  }
  #[cfg(test)]mod b450_tests{use super::*;#[test]fn measured_floors_and_recovery(){assert_eq!(rc_floor(15000,16667,32,0,0,false,false,true,Some(16667)),10000);assert_eq!(rc_floor(15000,16667,32,0,0,false,true,true,Some(16667)),12500);assert_eq!(rc_floor(15000,16667,60,0,0,false,true,true,Some(16667)),10000);assert_eq!(rc_floor(29999,33333,32,0,0,false,false,true,Some(33333)),24999);assert_eq!(rc_floor(29999,33333,32,0,0,false,false,true,Some(16667)),29999);assert_eq!(rc_floor(15000,16667,32,0,0,true,false,true,Some(16667)),15000);assert_eq!(rc_floor(15000,16667,32,0,0,false,false,false,Some(16667)),15000);}
  #[test]fn absolute_phase_and_priority(){let mut a=HomeInternalPull::default();assert_eq!(a.rc30(32,1,33333,Some(33333),4000,4000,0),Some((12000,true)));assert_eq!(a.rc30(32,1,33333,Some(33333),4000,4000,1),None);assert_eq!(a.rc30(32,2,33333,Some(33333),4000,4000,0),None);assert_eq!(a.rc30(32,1,33333,Some(16667),4000,4000,0),None);assert_eq!(a.rc30(32,1,33333,Some(33333),4000,16000,0),None);a.observe(32,false,60);assert_eq!(a.rc30(33,1,33333,Some(33333),4000,4000,0),None);assert_eq!(a.rc60(false,32,3,16667,Some(16667),0,0),Some((1000,false)));assert_eq!(a.rc60(true,34,2,16667,Some(16667),4000,0),Some((2000,true)));assert_eq!(a.rc60(false,34,2,16667,Some(16667),4000,0),Some((1000,true)));}}
+
+// B451 RC2 — independent 30fps lanes. A normal single-pending miss must
+// not suppress draining an already-retained older frame at depth >= 2.
+// One get-only attempt per real AU; never synthesize input or discard PTS.
+#[derive(Default,Debug)]
+pub(crate) struct Rc30Window {
+ pub planned_single:u64,pub planned_drain:u64,pub single_calls:u64,pub drain_calls:u64,
+ pub single_pictures:u64,pub drain_pictures:u64,pub single_empty:u64,pub drain_empty:u64,
+ pub returned_to_single:u64,pub max_pending:usize,pub depth2_aus:u64,
+ pub cadence_block:u64,pub startup_block:u64,pub no_pending:u64,pub backoff_block:u64,
+ pub input_block:u64,pub budget_block:u64,pub worker_budget:u64,pub worker_busy:u64,pub worker_target:u64,pub worker_input:u64,pub slow_calls:u64,
+ pub phase16_calls:u64,pub phase20_calls:u64,pub drain_phase8_calls:u64,pub drain_phase16_calls:u64,
+}
+#[derive(Default)]struct Rc30Lane{next:u64,misses:u8,good:u8,late:bool}
+impl Rc30Lane{
+ fn observe(&mut self,seq:u64,picture:bool,call_us:u64){
+  if call_us>PULL_BUDGET_US{self.late=true;self.good=0;self.misses=4;self.next=seq.saturating_add(32);}
+  else if picture{self.next=seq.saturating_add(1);self.misses=0;self.good=self.good.saturating_add(1);if self.good>=16{self.late=false;}}
+  else{self.good=0;self.late=true;self.misses=self.misses.saturating_add(1).min(3);self.next=seq.saturating_add(1u64<<self.misses.saturating_sub(1));}
+ }
+}
+#[derive(Default)]
+pub(crate) struct Rc30Pull{single:Rc30Lane,drain:Rc30Lane,pub window:Rc30Window}
+impl Rc30Pull{
+ pub(crate) fn reset_lanes(&mut self){self.single=Default::default();self.drain=Default::default();}
+ pub(crate) fn phase(&self,pending:usize)->u64{
+  if pending>=2{if self.drain.late{16000}else{8000}}else if self.single.late{20000}else{16000}
+ }
+ pub(crate) fn plan(&mut self,seq:u64,pending:usize,period:u64,raw:Option<u64>,phase:u64,age:u64,queued:usize)->Option<(u64,bool)>{
+  let w=&mut self.window;w.max_pending=w.max_pending.max(pending);if pending>=2{w.depth2_aus+=1;}
+  if period!=33333||!matches!(raw,Some(27000..=40000)){w.cadence_block+=1;return None;}
+  if seq<32{w.startup_block+=1;return None;}
+  if pending==0{w.no_pending+=1;return None;}
+  if queued!=0{w.input_block+=1;return None;}
+  let lane=if pending>=2{&self.drain}else{&self.single};
+  if seq<lane.next{w.backoff_block+=1;return None;}
+  let target=if pending>=2{if lane.late{16000u64}else{8000u64}}else if lane.late{20000u64}else{16000u64};
+  let delay=target.saturating_sub(phase);
+  if !pull_budget(period,age,queued,delay){w.budget_block+=1;return None;}
+  if pending>=2{w.planned_drain+=1;}else{w.planned_single+=1;}Some((delay,true))
+ }
+ pub(crate) fn observe(&mut self,seq:u64,before:usize,after:usize,picture:bool,call_us:u64){
+  let phase=self.phase(before);let w=&mut self.window;
+  if call_us>PULL_BUDGET_US{w.slow_calls+=1;}
+  if before>=2{w.drain_calls+=1;if phase==8000{w.drain_phase8_calls+=1;}else{w.drain_phase16_calls+=1;}if picture{w.drain_pictures+=1;if after<=1{w.returned_to_single+=1;self.single=Default::default();}}else{w.drain_empty+=1;}self.drain.observe(seq,picture,call_us);}
+  else{w.single_calls+=1;if phase==16000{w.phase16_calls+=1;}else{w.phase20_calls+=1;}if picture{w.single_pictures+=1;}else{w.single_empty+=1;}self.single.observe(seq,picture,call_us);}
+ }
+ pub(crate) fn skip(&mut self,why:u8){match why{0=>self.window.worker_budget+=1,1=>self.window.worker_busy+=1,2=>self.window.worker_target+=1,_=>self.window.worker_input+=1}}
+}
+#[cfg(test)]mod b451_tests{
+ use super::*;
+ #[test]fn depth_two_recovers_even_when_single_lane_is_backed_off(){
+  let mut p=Rc30Pull::default();assert_eq!(p.plan(32,1,33333,Some(33333),4000,4000,0),Some((12000,true)));
+  p.observe(32,1,1,false,60);p.observe(33,1,1,false,60);p.observe(35,1,1,false,60);
+  assert_eq!(p.plan(36,1,33333,Some(33333),4000,4000,0),None);
+  assert_eq!(p.plan(36,2,33333,Some(33333),4000,4000,0),Some((4000,true)));
+  p.observe(36,2,1,true,2800);assert_eq!(p.window.returned_to_single,1);
+  assert_eq!(p.plan(37,1,33333,Some(33333),4000,4000,0),Some((12000,true)));
+ }
+ #[test]fn adaptive_phase_and_bounded_backoff(){
+  let mut p=Rc30Pull::default();p.observe(32,1,1,false,60);
+  assert_eq!(p.phase(1),20000);assert_eq!(p.plan(33,1,33333,Some(33333),4000,4000,0),Some((16000,true)));
+  for n in 33..49{p.observe(n,1,0,true,2800);}assert_eq!(p.phase(1),16000);
+  p.observe(49,2,2,false,60);assert_eq!(p.phase(2),16000);
+  p.observe(50,2,2,false,9000);assert_eq!(p.plan(51,2,33333,Some(33333),4000,4000,0),None);
+  assert_eq!(p.plan(82,3,33333,Some(33333),4000,4000,0),Some((12000,true)));
+  p.reset_lanes();assert_eq!(p.phase(2),8000);assert_eq!(p.window.drain_empty,2);
+ }
+ #[test]fn budget_cadence_generation_and_input_priority(){
+  let mut p=Rc30Pull::default();
+  for n in [1,2,3,8,32]{assert!(p.plan(40,n,16667,Some(16667),4000,4000,0).is_none());assert!(p.plan(40,n,33333,Some(16667),4000,4000,0).is_none());assert!(p.plan(40,n,33333,Some(33333),4000,4000,1).is_none());assert!(p.plan(40,n,33333,Some(33333),4000,25000,0).is_none());}
+  assert!(p.plan(31,2,33333,Some(33333),4000,4000,0).is_none());
+  assert!(p.plan(40,0,33333,Some(33333),4000,4000,0).is_none());
+  assert_eq!(p.plan(40,3,33333,Some(33333),9000,9000,0),Some((0,true)));
+  assert_eq!(p.window.input_block,5);assert_eq!(p.window.budget_block,5);
+ }
+}
