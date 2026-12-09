@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "green-vita"
-version = "0.3.10-beta.6"
+version = "0.3.10-lab.10"
 dependencies = [
  "anyhow",
  "bytes",
