@@ -310,7 +310,7 @@ pub struct HwVideoDecoder {
     normalize_au:bool, au_stats:AuStats,
     home_accelerated:u64,home_saved_us:u64,
     home_internal_pull:super::timing::HomeInternalPull,
-    rc30_pull:super::timing::HomeInternalPull,
+    rc30_pull:super::timing::Rc30Pull,
     b426_cloud_count:u64,b426_cloud_saved:u64,b426_home_count:u64,b426_home_saved:u64,
     b429_cloud_count:u64,b429_cloud_saved:u64,b429_home_count:u64,b429_home_saved:u64,
 }
@@ -319,7 +319,7 @@ struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u6
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
-        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B450_RC1"}else{"PUBLIC_B406"});
+        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B451_RC2"}else{"PUBLIC_B406"});
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
         crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();
@@ -360,25 +360,28 @@ impl HwVideoDecoder {
         wait
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
-    pub(super) fn pull_plan(&self,period:u64,raw:Option<u64>,age:u64,home:bool,queued:usize)->Option<(u64,bool)>{
+    pub(super) fn pull_plan(&mut self,period:u64,raw:Option<u64>,age:u64,home:bool,queued:usize)->Option<(u64,bool)>{
         if !self.ever_output||!self.normalize_au{return None;}
-        if self.rc_active(){if period==33333{return self.rc30_pull.rc30(self.seq,self.pending.len(),period,raw,self.last_submit.map_or(0,|at|at.elapsed().as_micros()as u64),age,queued);}if period==16667{return self.home_internal_pull.rc60(home,self.seq,self.pending.len(),period,raw,age,queued);}}
+        if self.rc_active(){if period==33333{return self.rc30_pull.plan(self.seq,self.pending.len(),period,raw,self.last_submit.map_or(0,|at|at.elapsed().as_micros()as u64),age,queued);}if period==16667{return self.home_internal_pull.rc60(home,self.seq,self.pending.len(),period,raw,age,queued);}}
         if internal::enabled()&&period==16667{
             if let Some(plan)=super::timing::hybrid_internal_recovery(self.seq,self.pending.len(),period){return Some(plan);}
             return self.home_internal_pull.delay(home,true,self.seq,self.pending.len(),period,raw,age,queued).map(|d|(d,true));
         }
         self.probe.delay(self.seq,self.pending.len(),period,raw,age)
     }
+    pub(super) fn rc30_recovering(&self,period:u64)->bool{period==33333&&self.rc_active()&&self.pending.len()>=2&&(27000..=40000).contains(&self.period_us)}
+    pub(super) fn rc30_skip(&mut self,period:u64,why:u8){if period==33333&&self.rc_active(){self.rc30_pull.skip(why);}}
     pub(super) fn pull_skipped(&mut self,probe:bool){self.pull_stats.skipped+=1;if probe{self.pull_stats.probe_skipped+=1;}}
     pub(super) fn pull_output_busy(&mut self){self.pull_skipped(true);self.pull_stats.probe_output_busy+=1;}
-    pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64,probe:bool,delay:u64,wait_us:u64)->Result<Option<FrameTiming>>{
-        let rc30=self.rc_active()&&probe&&self.pending.len()==1&&(27000..=40000).contains(&self.period_us);
+    pub(super) fn pull(&mut self,target:VideoTextureTarget,generation:u64,probe:bool,delay:u64,wait_us:u64,feed_period:u64)->Result<Option<FrameTiming>>{
+        let before=self.pending.len();
+        let rc30=feed_period==33333&&self.rc_active()&&probe&&before>=1&&(27000..=40000).contains(&self.period_us);
         if !self.ever_output||!self.normalize_au||self.generation_changed(generation)||self.pending.len()<(if rc30{1}else if probe{2}else{3}){return Ok(None);}
         let home_fast=internal::enabled()&&probe&&self.pending.len()==2&&(13000..=20000).contains(&self.period_us);
         let started=Instant::now();let r=self.backend.pull_picture(target,self.last_input_pts);let elapsed=started.elapsed().as_micros() as u64;
         self.pull_stats.calls+=1;self.pull_stats.total_us+=elapsed;self.pull_stats.max_us=self.pull_stats.max_us.max(elapsed);
         if probe{self.pull_stats.probes+=1;if let Some(i)=super::timing::PROBE_DELAYS.iter().position(|&v|v==delay){self.pull_stats.arm_calls[i]+=1;self.pull_stats.arm_us[i]+=elapsed;self.pull_stats.arm_wait_us[i]+=wait_us;}}
-        let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;if probe{self.pull_stats.probe_empty+=1;if rc30{self.rc30_pull.observe(self.seq,false,elapsed);}else if home_fast{self.home_internal_pull.observe(self.seq,false,elapsed);}else{self.probe.observe(self.seq,delay,None,elapsed,wait_us);}}return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
+        let id=match r{Ok(Some(id))=>id,Ok(None)=>{self.pull_stats.empty+=1;if probe{self.pull_stats.probe_empty+=1;if rc30{self.rc30_pull.observe(self.seq,before,before,false,elapsed);}else if home_fast{self.home_internal_pull.observe(self.seq,false,elapsed);}else{self.probe.observe(self.seq,delay,None,elapsed,wait_us);}}return Ok(None);},Err(e)=>{self.pull_stats.errors+=1;return Err(e);}};
         if self.last_output_pts.is_some_and(|old|id<=old){self.pull_stats.errors+=1;bail!("pull PTS duplicate or reversed");}
         let Some((mut original,submitted,ordinal))=self.pending.take(id)else{self.pull_stats.errors+=1;bail!("pull PTS not pending");};
         if original.generation!=generation{self.pull_stats.errors+=1;bail!("pull PTS wrong generation");}
@@ -386,7 +389,7 @@ impl HwVideoDecoder {
         let lag=self.seq.saturating_sub(ordinal);self.frame_lag_sum=self.frame_lag_sum.saturating_add(lag);self.frame_lag_max=self.frame_lag_max.max(lag);self.matched+=1;
         if self.last_lag!=Some(lag){if self.last_lag_log.is_none_or(|t|t.elapsed().as_secs()>=2){crate::diagnostics::decoder_lag_change(self.last_lag,lag,self.pending.len());self.last_lag_log=Some(Instant::now());}self.last_lag=Some(lag);}
         original.stages.verified=true;original.stages.decoder_age_us=submitted.elapsed().as_micros() as u64;original.stages.decoder_pending=self.pending.len() as u32;if self.pending.len()==1{self.pull_stats.one_pending+=1;}
-        if probe{let age=original.enqueued.elapsed().as_micros() as u64;if rc30{self.rc30_pull.observe(self.seq,true,elapsed);}else if home_fast{self.home_internal_pull.observe(self.seq,true,elapsed);}else{self.probe.observe(self.seq,delay,Some(age),elapsed,wait_us);}if let Some(i)=super::timing::PROBE_DELAYS.iter().position(|&v|v==delay){self.pull_stats.arm_age_us[i]+=age;if age<66_666&&elapsed<=super::timing::PULL_BUDGET_US{self.pull_stats.arm_useful[i]+=1;}}}
+        if probe{let age=original.enqueued.elapsed().as_micros() as u64;if rc30{self.rc30_pull.observe(self.seq,before,self.pending.len(),true,elapsed);if before>=2&&self.pending.len()<=1{crate::diagnostics::step("b451_pull30","DRAIN_RETURNED_TO_SINGLE");};}else if home_fast{self.home_internal_pull.observe(self.seq,true,elapsed);}else{self.probe.observe(self.seq,delay,Some(age),elapsed,wait_us);}if let Some(i)=super::timing::PROBE_DELAYS.iter().position(|&v|v==delay){self.pull_stats.arm_age_us[i]+=age;if age<66_666&&elapsed<=super::timing::PULL_BUDGET_US{self.pull_stats.arm_useful[i]+=1;}}}
         if original.stages.decoder_age_us>100_000{self.over_budget+=1;}
         self.wait_sum_us=self.wait_sum_us.saturating_add(original.stages.decoder_age_us.saturating_sub(original.stages.decode_us));
         Ok(Some(original))
@@ -395,7 +398,7 @@ impl HwVideoDecoder {
         self.last_generation=Some(timing.generation);
         self.seq=self.seq.saturating_add(1);
         let pts=self.clock.next(rtp_timestamp,Some(feed_period_us));self.last_input_pts=pts;
-        let new_period=period.unwrap_or(0);if (27000..=40000).contains(&new_period)!=(27000..=40000).contains(&self.period_us){self.rc30_pull=Default::default();self.home_internal_pull=Default::default();}self.period_us=new_period;
+        let new_period=period.unwrap_or(0);if (27000..=40000).contains(&new_period)!=(27000..=40000).contains(&self.period_us){self.rc30_pull.reset_lanes();self.home_internal_pull=Default::default();}self.period_us=new_period;
         let started=Instant::now();
         let gap_us=self.last_submit.replace(started).map_or(0,|v|started.saturating_duration_since(v).as_micros() as u64);
         self.pacing.record(gap_us,feed_period_us,paced_wait_us);
@@ -478,6 +481,7 @@ impl HwVideoDecoder {
             if self.b429_home_count>0{crate::diagnostics::b429_recovery_window(true,self.b429_home_count,self.b429_home_saved);self.b429_home_count=0;self.b429_home_saved=0;}
             let ps=&self.pull_stats;
             crate::diagnostics::decoder_pull_window(ps,self.pending.len());
+            let rc30_window=std::mem::take(&mut self.rc30_pull.window);if rc30_window.max_pending>0||rc30_window.cadence_block>0||rc30_window.no_pending>0{crate::diagnostics::rc30_window(&rc30_window,self.pending.len(),self.rc30_pull.phase(self.pending.len()));}
             self.pull_stats=Default::default();
             let a=&self.au_stats;
             crate::diagnostics::decoder_au_window(a.applied,a.bypassed,a.disabled,a.input_bytes,a.es_bytes,a.prep_us,a.prep_max_us);
