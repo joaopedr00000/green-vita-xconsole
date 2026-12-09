@@ -1,7 +1,7 @@
 //! B447: measured candidate selection against B446 pace75.
 pub const GROUPS:usize=1;
 pub const TOTAL:usize=21;
-pub const SCREEN:usize=7;
+pub const SCREEN:usize=9;
 pub fn count(group:usize)->usize{assert!(group<GROUPS);TOTAL}
 pub fn group(i:usize)->(u64,bool){assert!(i<GROUPS);(4,false)}
 pub fn ordinal(group:usize,local:usize)->usize{group*TOTAL+local}
@@ -10,7 +10,7 @@ pub struct Case{pub name:&'static str,pub mode:u64,pub delay:u64,pub fps:u64,pub
 pub fn cases(group:usize)->Vec<Case>{
  assert!(group<GROUPS);
  let c=|name,mode,fps,seconds,loss|Case{name,mode,delay:2000,fps,seconds,burst:true,loss,bgr:false};
- vec![c("b446_reference",103,60,60,false),c("b447_pace60",118,60,60,false),c("pace55",123,60,60,false),c("pace50",124,60,60,false),c("pace45",125,60,60,false),c("pace60_pull0",127,60,60,false),c("pace60_pull1",128,60,60,false),c("pace60_no_hud",129,60,60,false),Case{burst:false,..c("smooth_reference",103,60,60,false)},Case{burst:false,..c("smooth_selected",103,60,60,false)},c("reference_endurance",103,60,300,false),c("selected_endurance",103,60,300,false),c("home_reference",103,60,60,false),c("home_adaptive_recovery",126,60,60,false),c("home_loss_reference",103,60,120,true),c("home_loss_pace60",118,60,120,true),c("home_loss_adaptive",126,60,120,true),c("home_short_gop_reference",103,60,120,true),c("home_short_gop_adaptive",126,60,120,true),c("cloud_30_reference",103,30,60,false),c("home_30_reference",103,30,60,false)]
+ vec![c("cloud_30_reference",103,30,60,false),c("pull_phase8",130,30,60,false),c("pull_phase12",131,30,60,false),c("pull_phase16",132,30,60,false),c("pull_phase20",133,30,60,false),c("pull_phase24",134,30,60,false),c("pace75_30",135,30,60,false),c("immediate_30",136,30,60,false),c("pull16_pace75_immediate",137,30,60,false),Case{burst:false,..c("smooth_30_reference",103,30,60,false)},Case{burst:false,..c("smooth_30_selected",103,30,60,false)},c("endurance_30_reference",103,30,180,false),c("endurance_30_selected",103,30,180,false),c("home_30_reference",103,30,60,false),c("home_30_selected",103,30,60,false),c("cloud_30_loss_reference",103,30,120,true),c("cloud_30_loss_selected",103,30,120,true),c("home_30_loss_reference",103,30,120,true),c("home_30_loss_selected",103,30,120,true),c("cloud_60_b448_guard",128,60,60,false),c("home_60_b448_guard",126,60,60,false)]
 }
 pub fn mixed(mode:u64)->bool{mode==20}
 pub fn frame_count(seconds:u64,fps:u64,mixed:bool)->u64{if mixed{4500}else{seconds*fps}}
@@ -53,7 +53,7 @@ pub fn latency_pass(fps:u64,mean:u64,p95:u64,p99:u64,coverage:u64,first:u64,last
  mean<limit&&p95<=p95lim&&p99<=p99lim&&coverage>=9900&&first_n>=fps*9&&last_n>=fps*9&&last<=first.saturating_add(5_000)&&max_bad<500_000&&peak<=4&&resets==0
 }
 #[cfg(test)]mod tests{use super::*;
- #[test]fn matrix(){let c=(0..GROUPS).flat_map(cases).collect::<Vec<_>>();assert_eq!(c.len(),TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),2040);assert_eq!(group(0),(4,false));assert_eq!(ordinal(0,21),21);}
+ #[test]fn matrix(){let c=(0..GROUPS).flat_map(cases).collect::<Vec<_>>();assert_eq!(c.len(),TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),1740);assert_eq!(group(0),(4,false));assert_eq!(ordinal(0,21),21);}
  #[test]fn cadence(){assert_eq!(frame_count(90,60,true),4500);assert_eq!(frame(1799,60,true,false),(29_983_333,16667,2_700_000));assert_eq!(frame(1800,60,true,false),(30_000_000,33333,2_703_000));assert_eq!(frame(2699,60,true,false),(59_966_666,33333,5_400_000));assert_eq!(frame(2700,60,true,false),(60_000_000,16667,5_401_500));assert_eq!(frame(4499,60,true,false).2,8_100_000);assert_eq!(phase(30_000_000),1);assert_eq!(phase(60_000_000),2);}
  #[test]fn criteria(){assert!(latency_pass(60,25000,50000,100000,9999,25000,26000,600,600,0,3,0));assert!(!latency_pass(60,199449,324999,343749,9971,40000,320000,600,600,1000000,20,0));assert!(latency_pass(30,40000,70000,100000,9999,40000,41000,300,300,0,3,0));assert!(!phase_pass(1,590,40000,70000,110000));assert!(phase_pass(1,599,40000,70000,110000));}
 }
@@ -91,3 +91,10 @@ pub fn delay448(mode:u64)->u64{match mode{127=>0,128=>1000,_=>2000}}
 pub fn no_regression448(b:Rank,c:Rank)->bool{b.eligible&&c.eligible&&c.mean<=b.mean.saturating_add(250)&&c.p95<=b.p95.saturating_add(1000)&&c.p99<=b.p99.saturating_add(2000)&&c.coverage.saturating_add(10)>=b.coverage}
 pub fn loss_compare448(b:Rank,c:Rank,b_recovery:u64,c_recovery:u64,b_gap:u64,c_gap:u64)->bool{no_regression448(b,c)&&b_recovery>0&&c_recovery>0&&c_recovery<=b_recovery.saturating_add(20_000)&&c_gap<=b_gap.saturating_add(20_000)}
 #[cfg(test)]mod b448_tests{use super::*;#[test]fn release_gates(){let b=Rank{mode:103,mean:21479,p95:27249,p99:27999,coverage:9481,eligible:true};let bad=Rank{mode:118,mean:21931,p99:39249,..b};assert!(!loss_compare448(b,bad,406000,406000,538000,538000));assert!(loss_compare448(b,b,406000,406000,538000,538000));assert!(!loss_compare448(b,b,406000,440000,538000,538000));assert_eq!(delay448(127),0);assert_eq!(delay448(128),1000);assert_eq!(delay448(103),2000);assert_eq!(cases(0).len(),TOTAL);}}
+
+// B449: minimum meaningful improvement of 1ms mean or 5ms P99, no
+// worsening tails/coverage beyond the repeatability allowance.
+pub fn improves449(b:Rank,c:Rank)->bool{no_regression448(b,c)&&(c.mean.saturating_add(1000)<=b.mean||c.p99.saturating_add(5000)<=b.p99||c.p95.saturating_add(2000)<=b.p95)}
+pub fn select449(b:Rank,cs:&[Rank])->u64{cs.iter().filter(|c|improves449(b,**c)).min_by_key(|c|(c.mean,c.p95,c.p99,c.mode)).map_or(b.mode,|c|c.mode)}
+pub fn guard60(c:Rank,home:bool)->bool{c.eligible&&c.coverage>=9980&&c.mean<=if home{23390}else{23382}&&c.p95<=29499&&c.p99<=if home{90000}else{85999}}
+#[cfg(test)]mod b449_tests{use super::*;#[test]fn measured_candidates(){let b=Rank{mode:103,mean:40644,p95:58249,p99:94749,coverage:9993,eligible:true};let c=Rank{mode:132,mean:29000,p95:40000,p99:90000,..b};let bad=Rank{mode:133,mean:23000,p99:100000,..b};assert_eq!(select449(b,&[c,bad]),132);assert_eq!(select449(b,&[bad]),103);assert!(!improves449(b,Rank{mean:40300,..b}));assert!(guard60(Rank{mode:128,mean:22882,p95:27499,p99:82999,coverage:9996,eligible:true},false));assert!(!guard60(b,false));}}
