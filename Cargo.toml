@@ -1,6 +1,6 @@
 [package]
 name = "green-vita"
-version = "0.3.10-lab.6"
+version = "0.3.10-lab.7"
 edition = "2024"
 
 [dependencies]
@@ -31,8 +31,8 @@ ring = { git = "https://github.com/vita-rust/ring.git", branch = "v0.17.14-vita"
 rtc-shared = { git = "https://github.com/Day-OS/rtc.git", branch = "vita" }
 
 [package.metadata.vita]
-title_id = "GVAPI0447"
-title_name = "GreenVita Ultra Low Latency Lab B447"
+title_id = "GVAPI0448"
+title_name = "GreenVita Final Validation Lab B448"
 assets = "static"
 
 [profile.release]
