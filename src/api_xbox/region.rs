@@ -91,3 +91,25 @@ pub(crate) fn cloud_retry_hosts<'a>(
         assert!(cloud_retry_hosts(BR,EU,options,"xCloud request failed with 400 Bad Request: unknown",2).is_empty());
     }
 }
+
+// B452 isolated tester build. Public examples reported in Day-OS/green-vita #2.
+// The hints are only for the fixed GSSV login request; no proxy or media routing.
+pub(crate) const B452_REGION_HINTS:[(&str,&str);2]=[("POLAND","45.134.212.66"),("BRAZIL","169.150.198.66")];
+pub(crate) fn b452_invalid_country(status:u16,code:Option<&str>)->bool{status==403&&code==Some("InvalidCountry")}
+pub(crate) fn cloud_probe_origin(host:&str)->Option<String>{cloud_origin(host)}
+pub(crate) fn b452_probe_score(t:[u64;2])->u64{t[0].saturating_add(t[1])/2+t[0].abs_diff(t[1])}
+pub(crate) fn b452_best_host<'a>(default:&str,advertised:impl IntoIterator<Item=&'a str>,scores:&[(String,u64)])->Option<String>{
+ let default=cloud_origin(default)?;
+ let mut best:Option<(u64,bool,String)>=None;
+ for host in advertised{
+  let Some(origin)=cloud_origin(host)else{continue;};
+  let Some((_,score))=scores.iter().find(|(h,_)|cloud_origin(h).as_ref()==Some(&origin))else{continue;};
+  let candidate=(*score,origin!=default,host.to_owned());
+  if best.as_ref().is_none_or(|b|candidate<b.clone()){best=Some(candidate);}
+ }
+ Some(best.map_or(default,|x|x.2))
+}
+#[cfg(test)]mod b452_tests{use super::*;
+ #[test]fn exact_country_only(){assert!(b452_invalid_country(403,Some("InvalidCountry")));for (s,c) in [(401,Some("InvalidCountry")),(400,Some("InvalidCountry")),(403,Some("OfferingAccessDenied")),(403,Some("DeviceTypeNotAllowed")),(403,None),(403,Some("invalidcountry"))]{assert!(!b452_invalid_country(s,c));}}
+ #[test]fn ranked_own_offering_only(){let a="https://weu.core.gssv-play-prod.xboxlive.com";let b="https://uks.core.gssv-play-prod.xboxlive.com";let c="https://ins.core.gssv-play-prod.xboxlive.com";let evil="https://evil.test";let s=vec![(a.into(),100),(b.into(),90),(c.into(),10),(evil.into(),1)];assert_eq!(b452_best_host(a,[a,b,evil],&s),Some(b.into()));assert_eq!(b452_best_host(a,[a,b],&[]),Some(a.into()));assert_eq!(b452_best_host(a,[a,c],&s),Some(c.into()));assert_eq!(b452_probe_score([20,60]),80);assert!(cloud_probe_origin("https://weu.core.gssv-play-prod.xboxlive.com@evil.test").is_none());}
+}
