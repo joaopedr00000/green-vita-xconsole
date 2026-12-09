@@ -98,3 +98,9 @@ pub fn improves449(b:Rank,c:Rank)->bool{no_regression448(b,c)&&(c.mean.saturatin
 pub fn select449(b:Rank,cs:&[Rank])->u64{cs.iter().filter(|c|improves449(b,**c)).min_by_key(|c|(c.mean,c.p95,c.p99,c.mode)).map_or(b.mode,|c|c.mode)}
 pub fn guard60(c:Rank,home:bool)->bool{c.eligible&&c.coverage>=9980&&c.mean<=if home{23390}else{23382}&&c.p95<=29499&&c.p99<=if home{90000}else{85999}}
 #[cfg(test)]mod b449_tests{use super::*;#[test]fn measured_candidates(){let b=Rank{mode:103,mean:40644,p95:58249,p99:94749,coverage:9993,eligible:true};let c=Rank{mode:132,mean:29000,p95:40000,p99:90000,..b};let bad=Rank{mode:133,mean:23000,p99:100000,..b};assert_eq!(select449(b,&[c,bad]),132);assert_eq!(select449(b,&[bad]),103);assert!(!improves449(b,Rank{mean:40300,..b}));assert!(guard60(Rank{mode:128,mean:22882,p95:27499,p99:82999,coverage:9996,eligible:true},false));assert!(!guard60(b,false));}}
+
+// Quick: same nine screening candidates + smooth reference and selected.
+// 25s gives 5s warmup and two independent 10s measurement windows.
+pub const QUICK_TOTAL:usize=11;
+pub fn quick_cases(group:usize)->Vec<Case>{cases(group).into_iter().take(QUICK_TOTAL).map(|c|Case{seconds:25,..c}).collect()}
+#[cfg(test)]mod quick_tests{use super::*;#[test]fn quick_matrix(){let c=quick_cases(0);assert_eq!(c.len(),QUICK_TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),275);assert!(c.iter().all(|x|x.fps==30&&!x.loss));assert!(c[..SCREEN].iter().all(|x|x.burst));assert!(!c[9].burst&&!c[10].burst);}}
