@@ -31,9 +31,9 @@ impl PerformanceMode{
 #[cfg(target_os="vita")]
 fn apply(clocks:[i32;4]){
     use vitasdk_sys::*;
-    for (v,set) in clocks.into_iter().zip([scePowerSetArmClockFrequency,scePowerSetBusClockFrequency,scePowerSetGpuClockFrequency,scePowerSetGpuXbarClockFrequency] as [unsafe extern "C" fn(i32)->i32;4]){if v>0{let r=unsafe{set(v)};if r<0{crate::diagnostics::step("lab_clocks","SET_FAILED");}}}
+    for (i,(v,set)) in clocks.into_iter().zip([scePowerSetArmClockFrequency,scePowerSetBusClockFrequency,scePowerSetGpuClockFrequency,scePowerSetGpuXbarClockFrequency] as [unsafe extern "C" fn(i32)->i32;4]).enumerate(){if v>0{let r=unsafe{set(v)};crate::diagnostics::lab_clock_set(["arm","bus","gpu","xbar"][i],v,r);if r<0{crate::diagnostics::step("lab_clocks","SET_FAILED");}}}
 }
-impl Drop for PerformanceMode{fn drop(&mut self){#[cfg(target_os="vita")]apply(self.old);}}
+impl Drop for PerformanceMode{fn drop(&mut self){#[cfg(target_os="vita")]{use vitasdk_sys::*;apply(self.old);let actual=unsafe{[scePowerGetArmClockFrequency(),scePowerGetBusClockFrequency(),scePowerGetGpuClockFrequency(),scePowerGetGpuXbarClockFrequency()]};crate::diagnostics::lab_clock_restore(self.old,actual);}}}
 
 pub(crate) fn decoder_name()->&'static str{if crate::streaming::video::api_internal::enabled(){"InternalMode80"}else{"Public"}}
 
