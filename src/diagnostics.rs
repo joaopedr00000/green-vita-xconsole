@@ -269,3 +269,7 @@ pub(crate) fn lab_clock_set(name:&str,requested:i32,rc:i32){write_record("lab_cl
 pub(crate) fn lab_clock_restore(want:[i32;4],actual:[i32;4]){write_record("lab_clock_restore",&format!("requested={want:?} actual={actual:?} match={}",want==actual));}
 
 pub(crate) fn rc30_window(w:&crate::streaming::video::timing::Rc30Window,pending:usize,next_phase:u64){write_record("b451_pull30_window",&format!("pending={pending} next_phase_us={next_phase} {w:?}"));}
+
+pub(crate) fn regional_login(offering:&str,hint:&str,result:&str){write_record("b452_region_login",&format!("offering={offering} hint={hint} result={result}"));}
+pub(crate) fn regional_probe(host:&str,t:[u64;2]){write_record("b452_region_probe",&format!("host={host} https_ms={t:?}"));}
+pub(crate) fn regional_selected(offering:&str,host:&str,default:bool){write_record("b452_region_selected",&format!("offering={offering} host={host} service_default={default}"));}
