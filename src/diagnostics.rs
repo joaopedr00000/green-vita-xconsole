@@ -267,3 +267,5 @@ pub(crate) fn internal_api_window(n:u64,u:u64,g:u64,v:u64){write_record("b438_in
 
 pub(crate) fn lab_clock_set(name:&str,requested:i32,rc:i32){write_record("lab_clock_set",&format!("clock={name} requested_mhz={requested} rc={rc:#x}"));}
 pub(crate) fn lab_clock_restore(want:[i32;4],actual:[i32;4]){write_record("lab_clock_restore",&format!("requested={want:?} actual={actual:?} match={}",want==actual));}
+
+pub(crate) fn rc30_window(w:&crate::streaming::video::timing::Rc30Window,pending:usize,next_phase:u64){write_record("b451_pull30_window",&format!("pending={pending} next_phase_us={next_phase} {w:?}"));}
