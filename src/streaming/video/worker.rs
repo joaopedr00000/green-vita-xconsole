@@ -210,7 +210,7 @@ fn run_decode_loop(
     // Always enabled for every Modern stream/profile. Only a runtime fault
     // can suspend speculative pulls for the current worker/session.
     let mut pull_allowed=true;
-    crate::diagnostics::step("decoder_pull_mode","B385_REFINED_30_B445_HYBRID_INTERNAL_60");
+    crate::diagnostics::step("decoder_pull_mode","B450_RC1_PULL16_30_PACE75_HYBRID60");
 
 
     loop {
@@ -419,7 +419,7 @@ fn decode_queued_access_unit(
             publish_result(latest_result,result_ready,Ok(frame));
         }
         Ok(Ok(_))=>{},
-        Ok(Err(_))=>{*pull_allowed=false;crate::diagnostics::step("decoder_pull_mode","DISABLED_AFTER_ERROR");},
+        Ok(Err(err))=>{*pull_allowed=false;crate::diagnostics::step("decoder_pull_mode","DISABLED_AFTER_ERROR_WAIT_CLEAN_IDR");*decoder=None;publish_result(latest_result,result_ready,Err(format!("AVCDEC pull failed; wait for clean IDR: {err:#}")));},
         Err(_)=>{*pull_allowed=false;crate::diagnostics::step("decoder_pull_mode","DISABLED_AFTER_PANIC");*decoder=None;publish_result(latest_result,result_ready,Err("AVCDEC experimental pull panicked; wait for clean IDR".into()));}
     }
 }
