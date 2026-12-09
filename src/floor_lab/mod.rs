@@ -1,4 +1,4 @@
-//! B448: offline production-decoder replay, separate from live GreenVita.
+//! B449: offline production-decoder replay, separate from live GreenVita.
 mod fixture;
 mod report;
 mod suite;
@@ -8,14 +8,14 @@ use anyhow::{Result,Context,bail};
 use sdl2::{event::Event,controller::Button,pixels::{Color,PixelFormatEnum},render::{Canvas,Texture},video::Window};
 use std::{fs::OpenOptions,io::Write,sync::{Arc,atomic::Ordering::Relaxed},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use crate::{settings::VideoQuality as Q,streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,VideoTextureTarget},shell::egui_painter::SdlEguiPainter};
-const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-final448-lab";
+const W:u32=960;const H:u32=544;const DIR:&str="ux0:data/green-vita-30fps449-lab";
 fn flush(r:&mut Report)->Result<()>{r.flush()?;Ok(())}
 fn us(d:Duration)->u64{d.as_micros() as u64}
 fn abort(e:&mut sdl2::EventPump)->bool{e.poll_iter().any(|v|matches!(v,Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Escape),..}))}
 fn screen(c:&mut Canvas<Window>,hud:&mut Hud,title:&str,detail:&str)->Result<()>{
  let ctx=&hud.ctx;let p=&mut hud.painter;
  let out=ctx.run(egui::RawInput{screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(960.,544.))),..Default::default()},|ctx|{
-  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC FINAL LAB B448").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
+  egui::CentralPanel::default().show(ctx,|ui|{ui.add_space(35.);ui.heading(egui::RichText::new("GREENVITA / AVCDEC 30FPS LAB B449").size(30.));ui.add_space(30.);ui.label(egui::RichText::new(title).size(28.));ui.add_space(22.);ui.label(egui::RichText::new(detail).size(20.));ui.add_space(22.);ui.label("Offline / no login / Circle: stop / logs saved progressively");ui.label(DIR);});
  });
  let prim=ctx.tessellate(out.shapes,out.pixels_per_point);c.set_draw_color(Color::RGB(10,18,23));c.clear();p.prepare(c,[W,H],out.pixels_per_point,&prim,&out.textures_delta)?;p.draw_prepared(c,&out.textures_delta)?;c.present();Ok(())
 }
@@ -82,9 +82,10 @@ fn retire(c:&mut Canvas<Window>){c.set_draw_color(Color::BLACK);c.clear();c.pres
 fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,loss:bool,home:bool,hud:&mut Hud,idx:usize,count:usize)->Result<Score>{
  use crate::floor_policy as cfg;
  cfg::configure(profile.mode,profile.fast,profile.slow);
- let short_gop=profile.name.starts_with("home_short_gop");let show_hud=profile.mode!=129;
- let source:&[u8]=if short_gop{include_bytes!("../../lab-fixtures/network60g15.aupack")}else if fps==60{include_bytes!("../../lab-fixtures/network60.aupack")}else{include_bytes!("../../lab-fixtures/network30.aupack")};
- writeln!(r,"B448_CONDITIONS hud={show_hud} gop_frames={} pull_delay_us={} recovery_pacing={} same_fixture_smooth=true",if short_gop{15}else{30},profile.fast,profile.mode==126)?;
+ let short_gop=false;let show_hud=true;
+ let source:&[u8]=if fps==60{include_bytes!("../../lab-fixtures/network60.aupack")}else{include_bytes!("../../lab-fixtures/network30.aupack")};
+ writeln!(r,"B449_CONDITIONS hud={show_hud} gop_frames={} pull_delay_us={} recovery_pacing={} same_fixture_smooth=true",if short_gop{15}else{30},profile.fast,profile.mode==126)?;
+ writeln!(r,"B449_POLICY target_submit_phase_us={} one_pending_probe={} pace30_pct={} absolute_phase=true raw_cadence_required=true",cfg::phase30(profile.mode).unwrap_or(0),cfg::phase30(profile.mode).is_some(),if matches!(profile.mode,135|137){75}else{90})?;
  let fix=fixture::parse(source).map_err(anyhow::Error::msg)?;
  let masks:Vec<u32>=fix.aus.iter().map(|a|mask(a)).collect();
  let mut res=allocate(c,profile.quality)?;
@@ -93,7 +94,7 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let start=Instant::now()+Duration::from_millis(100);let warm=if seconds<=30{5u64}else{10u64};let warm_at=start+Duration::from_secs(warm);let end=start+Duration::from_secs(seconds);
  let mixed=plan::mixed(profile.mode);let n=plan::frame_count(seconds,fps,mixed);let expected=n-warm*fps;
  let gate=cfg::present_gate(profile.mode,fps);
- writeln!(r,"B448_TIMING mode={} pace_pct={} present_gate_us={gate} refined_reserve={} initial_reserve_us={} adaptive_pace={}",profile.mode,cfg::pace_pct(profile.mode),cfg::refined(profile.mode),if cfg::refined(profile.mode){7000}else{8500},profile.mode==119)?;
+ writeln!(r,"B449_TIMING mode={} pace_pct={} present_gate_us={gate} refined_reserve={} initial_reserve_us={} adaptive_pace={}",profile.mode,cfg::pace_pct(profile.mode),cfg::refined(profile.mode),if cfg::refined(profile.mode){7000}else{8500},profile.mode==119)?;
  let(mut next,mut accepted,mut rejects,mut skipped,mut errors,mut unmatched,mut presented,mut stalls)=(0u64,0u64,0u64,0u64,0u64,0u64,0u64,0u64);
  let(mut waiting,mut last_present,mut last_measured)=(false,None::<Instant>,None::<Instant>);
  let corrected=cfg::early_prepare();let mut recovery=plan::RecoveryGate::default();let mut late_window=0u64;let mut injected=0u64;let mut recovered=0u64;let mut lost_at=None::<Instant>;let mut recovery_time=Hist::new();let mut peak_pending=0usize;
@@ -104,13 +105,13 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let due=|i:u64|start+Duration::from_micros(plan::frame(i,fps,mixed,burst).0);
  let mut next_progress=start+Duration::from_secs(if seconds<=30{5}else{15});
  let mut next_hud=start;let mut last_sync=0u64;let mut sync_seen=0u64;let mut last_loop=Instant::now();let mut max_loop_gap=0u64;let mut hud_cost=Hist::new();let mut sync_cost=Hist::new();
- hud.update(c,&format!("B448 | Group {}/1 | CASE {}/21 | {} | {fps} FPS",1,idx,profile.name),"Starting...",0.)?;
+ hud.update(c,&format!("B449 | Group {}/1 | CASE {}/21 | {} | {fps} FPS",1,idx,profile.name),"Starting...",0.)?;
  let mut interrupted=false;
  let mut health=plan::Health::default();let (mut first,mut last)=(Hist::new(),Hist::new());let mut phases=[Hist::new(),Hist::new(),Hist::new()];let mut prev_period=0u64;let mut phase_mismatch=0u64;
  while Instant::now()<end+Duration::from_millis(350){
   if abort(e){interrupted=true;break;}
   let loop_gap=us(last_loop.elapsed());last_loop=Instant::now();max_loop_gap=max_loop_gap.max(loop_gap);
-  if show_hud&&Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B448 | Group {}/1 | CASE {}/21 | {} | {fps} FPS",1,idx,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
+  if show_hud&&Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B449 | Group {}/1 | CASE {}/21 | {} | {fps} FPS",1,idx,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
   if next<n&&Instant::now()>=due(next){
    if profile.mode==126&&recovery_until.is_some_and(|until|next>=until){cfg::set_recovery_pace(false);recovery_until=None;}
    let (_,period,rtp)=plan::frame(next,fps,mixed,burst);if period!=prev_period{writeln!(r,"CADENCE ordinal={next} period_us={period} rtp={rtp}")?;prev_period=period;}
@@ -159,11 +160,11 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let coverage=presented*10000/expected.max(1);
  let completed=!interrupted&&next==n&&errors==0&&pull_errors==0&&pts_errors==0&&unmatched==0&&life==0&&total.n>0;
  writeln!(r,"RECOVERY_METRICS injected={injected} recovered={recovered} unresolved={} peak_pending={peak_pending} synthetic_loss={loss}",lost_at.is_some())?;recovery_time.write(r,"injected_loss_to_verified_present")?;idr_wait.write(r,"injected_loss_to_idr_accept")?;burst_latency.write(r,"pipeline_burst_window")?;normal_latency.write(r,"pipeline_outside_burst_window")?;
- for (name,h) in [("matched_decode_call",decode_call),("decoder_age_minus_original_call",retention),("texture",texture_cost),("render_draw_before_present",draw_cost),("present_call",present_cost),("recovery_pacing_window",post_idr)]{h.write(r,name)?;}writeln!(r,"B448_TAIL frames_ge50ms={tail50} frames_ge100ms={tail100} recovery_pace_ordinals={recovery_pace_frames}")?;
+ for (name,h) in [("matched_decode_call",decode_call),("decoder_age_minus_original_call",retention),("texture",texture_cost),("render_draw_before_present",draw_cost),("present_call",present_cost),("recovery_pacing_window",post_idr)]{h.write(r,name)?;}writeln!(r,"B449_TAIL frames_ge50ms={tail50} frames_ge100ms={tail100} recovery_pace_ordinals={recovery_pace_frames}")?;
  let healthy=if mixed{let mut pass=phase_mismatch==0&&coverage>=9900&&health.peak_depth<=4&&health.max_bad_us<500_000&&health.resets==0&&last.mean()<=first.mean().saturating_add(5000)&&first.n>=540&&last.n>=540;for (i,h) in phases.iter().enumerate(){let ok=plan::phase_pass(i,h.n,h.mean(),h.pct(95),h.pct(99));pass&=ok;writeln!(r,"MIXED_PHASE index={i} n={} mean_us={} p95_us={} p99_us={} pass={ok}",h.n,h.mean(),h.pct(95),h.pct(99))?;}writeln!(r,"MIXED_CADENCE mismatch={phase_mismatch}")?;pass}else{plan::latency_pass(fps,total.mean(),total.pct(95),total.pct(99),coverage,first.mean(),last.mean(),first.n,last.n,health.max_bad_us,health.peak_depth,health.resets)};
  let loss_pass=loss&&completed&&injected==plan::expected_losses(seconds,warm)&&injected>0&&injected==recovered&&lost_at.is_none()&&recovery_time.max<=1_500_000&&rejects==0&&health.max_bad_us<500_000&&health.peak_depth<=4&&coverage>=8500&&late_window>=fps*8&&gap.max<=1_500_000&&(!corrected||(recovery.requests==injected&&recovery.accepted_idr==injected&&recovery.unexpected==0&&recovery.overlaps==0&&cfg::PREPARE_OK.load(Relaxed)==injected));
  writeln!(r,"PREPARE_TRACE corrected={corrected} requests={} unexpected={} overlaps={} idr_not_ready={} idr_accepted={} prepare_n={} prepare_ok={} prepare_max_us={} recreate_n={} recreate_max_us={} late_window_frames={late_window}",recovery.requests,recovery.unexpected,recovery.overlaps,recovery.idr_not_ready,recovery.accepted_idr,cfg::PREPARE_N.load(Relaxed),cfg::PREPARE_OK.load(Relaxed),cfg::PREPARE_MAX_US.load(Relaxed),cfg::RECREATE_N.load(Relaxed),cfg::RECREATE_MAX_US.load(Relaxed))?;
- let eligible=completed&&if loss{loss_pass&&total.mean()<30_000&&total.pct(95)<=65_000&&total.pct(99)<=120_000&&last.mean()<=first.mean().saturating_add(5000)}else{rejects==0&&skipped==0&&stalls==0&&healthy};
+ let eligible=completed&&if loss{let (mean_limit,p95_limit,p99_limit)=if fps==30{(50_000,90_000,150_000)}else{(30_000,65_000,120_000)};loss_pass&&total.mean()<mean_limit&&total.pct(95)<=p95_limit&&total.pct(99)<=p99_limit&&last.mean()<=first.mean().saturating_add(5000)}else{rejects==0&&skipped==0&&stalls==0&&healthy};
  writeln!(r,"LOSS_PASS tested={loss} pass={loss_pass} max_recovery_us={}",recovery_time.max)?;
  writeln!(r,"LATENCY_HEALTH first10_n={} first10_mean_us={} last10_n={} last10_mean_us={} peak_decoder_depth={} decoder_age_over100={} sustained_bad_us={} watchdog_resets={} watchdog_recovered={} watchdog_pending={} latency_pass={healthy}",first.n,first.mean(),last.n,last.mean(),health.peak_depth,health.over100,health.max_bad_us,health.resets,health.recovered,health.recovery_pending)?;
  writeln!(r,"CASE_RESULT name={} fps={fps} home={home} burst={burst} seconds={seconds} warmup_s={warm} expected={expected} attempted={next} accepted={accepted} rejected={rejects} skipped={skipped} presented={presented} verified={} unmatched={unmatched} errors={errors} pull_calls={pull_calls} pull_pictures={pull_pictures} pull_errors={pull_errors} stalls_250ms={stalls} coverage_bp={coverage} completed={completed} eligible={eligible} interrupted={interrupted}",profile.name,total.n)?;
@@ -179,7 +180,7 @@ fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Pr
  writeln!(r,"CASE_BEGIN id={idx} api={} profile={profile:?} fps={fps} seconds={seconds} burst={burst} loss={loss} home={home}",crate::floor_policy::api_name())?;memory(r)?;
  // Persist a small separate marker before any undocumented call. Outside timing.
  let mut marker=OpenOptions::new().create(true).truncate(true).write(true).open(format!("{DIR}/last-case.txt"))?;
- writeln!(marker,"B448 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
+ writeln!(marker,"B449 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
  marker.sync_all()?;drop(marker);flush(r)?;
  match run_case(c,e,r,profile,fps,seconds,burst,loss,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{
  let cfg=&crate::floor_policy::API_CONFIG_RC;
@@ -198,7 +199,7 @@ pub fn run()->Result<bool>{
  let mut state=match suite::Suite::open(DIR)?{
   Some(s)=>s,
   None=>{
-   screen(&mut c,&mut hud,"Automatic ultra low latency lab","X: Start 21 automatic cases\n34 minutes timed tests.\nCircle: exit. Keep the console awake.")?;
+   screen(&mut c,&mut hud,"30 FPS latency lab","X: Start 21 automatic cases\n29 minutes timed tests.\nCircle: exit. Keep the console awake.")?;
    'choose:loop{
     for v in e.poll_iter(){match v{
      Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>break 'choose,
@@ -237,7 +238,7 @@ pub fn run()->Result<bool>{
  let stamp=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
  let path=state.begin(api,stamp)?;
  let mut r=Report::new(OpenOptions::new().create_new(true).write(true).open(&path)?)?;
- writeln!(r,"B448 api={} mode={} parent=a16019d677284d057e8e0adead40898ba2620e20 renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true frame_pool=PHYCONT_NC internal_codec_pool=PHYCONT_NC",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
+ writeln!(r,"B449 api={} mode={} parent=80dd522d810d88feec036b062e13ba92de00452f renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true frame_pool=PHYCONT_NC internal_codec_pool=PHYCONT_NC",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
  unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}flush(&mut r)?;
  // One persistent painter/context across all screens; no repeated isolated decoder allocations.
  let count=plan::count(api);let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
@@ -252,18 +253,20 @@ pub fn run()->Result<bool>{
    }Err(anyhow::anyhow!("case did not return a score"))
   };
   let specs=plan::cases(api);let mut ranks=Vec::new();let mut scores=Vec::new();
-  for spec in &specs[..plan::SCREEN]{let delay=plan::delay448(spec.mode);let profile=Profile{name:spec.name,mode:spec.mode,fast:delay,slow:delay,quality:Q::LowLatency};let s=trial(profile,spec.fps,spec.burst,spec.loss,false,spec.seconds)?;ranks.push(s.rank());scores.push(s);}
-  let chosen=plan::select447(ranks[0],&ranks[1..]);
-  for (i,spec) in specs.iter().enumerate().skip(plan::SCREEN){let mode=if i==9||i==11{chosen}else{spec.mode};let delay=plan::delay448(mode);let profile=Profile{name:spec.name,mode,fast:delay,slow:delay,quality:Q::LowLatency};let home=(12..=18).contains(&i)||i==20;scores.push(trial(profile,spec.fps,spec.burst,spec.loss,home,spec.seconds)?);}
+  for spec in &specs[..plan::SCREEN]{let profile=Profile{name:spec.name,mode:spec.mode,fast:2000,slow:2000,quality:Q::LowLatency};let s=trial(profile,spec.fps,spec.burst,spec.loss,false,spec.seconds)?;ranks.push(s.rank());scores.push(s);}
+  let chosen=plan::select449(ranks[0],&ranks[1..]);
+  for (i,spec) in specs.iter().enumerate().skip(plan::SCREEN){let mode=if matches!(i,10|12|14|16|18){chosen}else{spec.mode};let delay=plan::delay448(mode);let profile=Profile{name:spec.name,mode,fast:delay,slow:delay,quality:Q::LowLatency};let home=matches!(i,13|14|17|18|20);scores.push(trial(profile,spec.fps,spec.burst,spec.loss,home,spec.seconds)?);}
   drop(trial);
-  let cloud_pass=plan::no_regression448(scores[10].rank(),scores[11].rank())&&plan::no_regression448(scores[8].rank(),scores[9].rank());
-  let home_normal_pass=plan::no_regression448(scores[12].rank(),scores[13].rank());
-  let b=scores[14];let a=scores[16];let home_loss_pass=plan::loss_compare448(b.rank(),a.rank(),b.recovery_max,a.recovery_max,b.gap_max,a.gap_max);
-  let short_b=scores[17];let short_a=scores[18];let short_gop_pass=plan::loss_compare448(short_b.rank(),short_a.rank(),short_b.recovery_max,short_a.recovery_max,short_b.gap_max,short_a.gap_max);
-  let fps30_pass=scores[19].eligible&&scores[20].eligible;
-  let cloud_mode=if cloud_pass{chosen}else{103};let home_mode=if home_normal_pass&&home_loss_pass&&short_gop_pass{126}else{103};
-  let baseline_pass=[0usize,8,10,12,14,17,19,20].iter().all(|&i|scores[i].eligible);
-  writeln!(r,"B448_DECISION screened_mode={chosen} cloud_comparison_pass={cloud_pass} home_normal_pass={home_normal_pass} home_loss_comparison_pass={home_loss_pass} short_gop_comparison_pass={short_gop_pass} fps30_pass={fps30_pass} baseline_pass={baseline_pass} recommended_cloud_mode={cloud_mode} recommended_home_mode={home_mode} offline_only=true release_requires_live_validation=true screen_candidates={ranks:?}")?;flush(&mut r)?;
+  let smooth_pass=plan::no_regression448(scores[9].rank(),scores[10].rank());
+  let endurance_pass=plan::no_regression448(scores[11].rank(),scores[12].rank())&&(chosen==103||plan::improves449(scores[11].rank(),scores[12].rank()));
+  let home_pass=plan::no_regression448(scores[13].rank(),scores[14].rank());
+  let b=scores[15];let a=scores[16];let cloud_loss_pass=plan::loss_compare448(b.rank(),a.rank(),b.recovery_max,a.recovery_max,b.gap_max,a.gap_max);
+  let b=scores[17];let a=scores[18];let home_loss_pass=plan::loss_compare448(b.rank(),a.rank(),b.recovery_max,a.recovery_max,b.gap_max,a.gap_max);
+  let cloud60_pass=plan::guard60(scores[19].rank(),false);let home60_pass=plan::guard60(scores[20].rank(),true);
+  let common=smooth_pass&&endurance_pass&&cloud60_pass&&home60_pass;
+  let cloud_mode=if common&&cloud_loss_pass{chosen}else{103};let home_mode=if common&&home_pass&&home_loss_pass{chosen}else{103};
+  let baseline_pass=[0usize,9,11,13,15,17,19,20].iter().all(|&i|scores[i].eligible);
+  writeln!(r,"B449_DECISION screened_mode={chosen} smooth_pass={smooth_pass} endurance_pass={endurance_pass} home_pass={home_pass} cloud_loss_pass={cloud_loss_pass} home_loss_pass={home_loss_pass} cloud60_guard={cloud60_pass} home60_guard={home60_pass} baseline_pass={baseline_pass} recommended_cloud30_mode={cloud_mode} recommended_home30_mode={home_mode} cloud60_mode=128 home60_mode=126 offline_only=true release_requires_live_validation=true screen_candidates={ranks:?}")?;flush(&mut r)?;
   Ok(())
  })();
  let cancelled=result.as_ref().err().is_some_and(|e|e.to_string()=="user aborted");
