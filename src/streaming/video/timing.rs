@@ -449,3 +449,17 @@ pub(crate) fn b429_recovery_60_floor(base:u64,period:u64,seq:u64,queued:usize,ag
  #[test]fn depth_recovery_independent_of_probe_backoff(){for n in [3,4,8,9,20]{assert_eq!(hybrid_internal_recovery(32,n,16667),Some((if n>=4{0}else{2000},false)));}for n in [0,1,2]{assert_eq!(hybrid_internal_recovery(32,n,16667),None);}assert_eq!(hybrid_internal_recovery(15,8,16667),None);assert_eq!(hybrid_internal_recovery(32,8,33333),None);}
  #[test]fn only_ready_clean_idr(){for ready in [false,true]{for idr in [false,true]{assert!(recovery_admission(false,ready,idr));assert_eq!(recovery_admission(true,ready,idr),ready&&idr);}}}
  }
+
+// B450 RC1: B448/B449 measured policies, gated by internal backend and NV12.
+// Live recovery has per-decoder state, not the lab's synthetic global flag.
+pub(crate) fn rc_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,idr:bool,home:bool,enabled:bool,raw:Option<u64>)->u64{
+ if !enabled||idr||seq<16{return base;}
+ let pct=match period{16667=>if home&&seq<60&&!(queued>=1&&age>=period){75}else{60},33333 if matches!(raw,Some(27000..=40000))=>75,_=>return base};base.min(period*pct/100)
+}
+ pub(crate) fn rc_pull_delay(home:bool)->u64{if home{2000}else{1000}}
+ impl HomeInternalPull{
+ pub(crate) fn rc60(&self,home:bool,seq:u64,pending:usize,period:u64,raw:Option<u64>,age:u64,queued:usize)->Option<(u64,bool)>{if period!=16667{return None;}let delay=rc_pull_delay(home);if seq>=16&&pending>=3{return Some((if pending>=4{0}else{delay},false));}(seq>=32&&seq>=self.next&&pending==2&&matches!(raw,Some(13000..=20000))&&pull_budget(period,age,queued,delay)).then_some((delay,true))}
+ pub(crate) fn rc30(&self,seq:u64,pending:usize,period:u64,raw:Option<u64>,phase:u64,age:u64,queued:usize)->Option<(u64,bool)>{if period!=33333||seq<32||seq<self.next||pending!=1||!matches!(raw,Some(27000..=40000)){return None;}let delay=16000u64.saturating_sub(phase);pull_budget(period,age,queued,delay).then_some((delay,true))}
+ }
+ #[cfg(test)]mod b450_tests{use super::*;#[test]fn measured_floors_and_recovery(){assert_eq!(rc_floor(15000,16667,32,0,0,false,false,true,Some(16667)),10000);assert_eq!(rc_floor(15000,16667,32,0,0,false,true,true,Some(16667)),12500);assert_eq!(rc_floor(15000,16667,60,0,0,false,true,true,Some(16667)),10000);assert_eq!(rc_floor(29999,33333,32,0,0,false,false,true,Some(33333)),24999);assert_eq!(rc_floor(29999,33333,32,0,0,false,false,true,Some(16667)),29999);assert_eq!(rc_floor(15000,16667,32,0,0,true,false,true,Some(16667)),15000);assert_eq!(rc_floor(15000,16667,32,0,0,false,false,false,Some(16667)),15000);}
+ #[test]fn absolute_phase_and_priority(){let mut a=HomeInternalPull::default();assert_eq!(a.rc30(32,1,33333,Some(33333),4000,4000,0),Some((12000,true)));assert_eq!(a.rc30(32,1,33333,Some(33333),4000,4000,1),None);assert_eq!(a.rc30(32,2,33333,Some(33333),4000,4000,0),None);assert_eq!(a.rc30(32,1,33333,Some(16667),4000,4000,0),None);assert_eq!(a.rc30(32,1,33333,Some(33333),4000,16000,0),None);a.observe(32,false,60);assert_eq!(a.rc30(33,1,33333,Some(33333),4000,4000,0),None);assert_eq!(a.rc60(false,32,3,16667,Some(16667),0,0),Some((1000,false)));assert_eq!(a.rc60(true,34,2,16667,Some(16667),4000,0),Some((2000,true)));assert_eq!(a.rc60(false,34,2,16667,Some(16667),4000,0),Some((1000,true)));}}
