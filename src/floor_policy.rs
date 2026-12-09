@@ -30,7 +30,7 @@ pub fn recovery_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,mode:u64)
  let pct=match (mode,period){(1|13|14|15|16|17|18|19|20|21,16667|33333)=>60,(4,16667|33333)=>60,(5,16667|33333)=>45,(6,16667|33333)=>75,(7|11,33333)=>60,(9|10,16667)=>60,(12,33333)=>45,_=>return base};
  if seq>=16&&queued>=1&&age>=period{base.min(period*pct/100)}else{base}
 }
-pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{let mode=MODE.load(Relaxed);let floor=recovery_floor(base,period,seq,queued,age,mode);if mode==119&&period==16667&&seq>=16{floor.min(period*adaptive_pace(queued,age,period)/100)}else if mode==126&&period==16667&&seq>=16&&RECOVERY_PACE.load(Relaxed){recovery_floor(base,period,seq,queued,age,103).min(period*75/100)}else{ultra_floor(floor,period,seq,mode)}}
+pub fn feed_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64)->u64{let mode=MODE.load(Relaxed);let floor=recovery_floor(base,period,seq,queued,age,mode);if mode==119&&period==16667&&seq>=16{floor.min(period*adaptive_pace(queued,age,period)/100)}else if mode==126&&period==16667&&seq>=16&&RECOVERY_PACE.load(Relaxed){recovery_floor(base,period,seq,queued,age,103).min(period*75/100)}else if period==33333&&seq>=16&&matches!(mode,135|137){floor.min(period*75/100)}else{ultra_floor(floor,period,seq,mode)}}
 // Lab-only capacity controls. Baseline stays byte-for-byte equivalent
 // to the original admission limit, even though the underlying channel is 10.
 pub fn queue_limit_for(base:usize,period:u64,mode:u64)->usize{
@@ -147,8 +147,8 @@ pub fn record_recreate(us:u64){RECREATE_N.fetch_add(1,Relaxed);RECREATE_MAX_US.f
 
  // B446: no codec/API or queue capacity changes. Steady non-IDR spacing
  // only; inherited 60%-floor backlog recovery, startup and 30fps unchanged.
- pub fn ultra(mode:u64)->bool{(100..=129).contains(&mode)}
- pub fn pace_pct(mode:u64)->u64{match mode{100..=115=>[90,85,80,75][((mode-100)&3)as usize],116=>70,117=>65,118=>60,119..=122=>75,123=>55,124=>50,125=>45,126..=129=>60,_=>90}}
+ pub fn ultra(mode:u64)->bool{(100..=137).contains(&mode)}
+ pub fn pace_pct(mode:u64)->u64{match mode{100..=115=>[90,85,80,75][((mode-100)&3)as usize],116=>70,117=>65,118=>60,119..=122=>75,123=>55,124=>50,125=>45,126..=137=>60,_=>90}}
  pub fn immediate(mode:u64)->bool{mode==120||((100..=115).contains(&mode)&&((mode-100)&4)!=0)}
  pub fn refined(mode:u64)->bool{(100..=115).contains(&mode)&&((mode-100)&8)!=0}
  pub fn ultra_floor(base:u64,period:u64,seq:u64,mode:u64)->u64{
@@ -161,7 +161,7 @@ pub fn record_recreate(us:u64){RECREATE_N.fetch_add(1,Relaxed);RECREATE_MAX_US.f
 
 // B447: keep 30fps/startup and inherited backlog recovery unchanged.
 pub fn adaptive_pace(queued:usize,age:u64,period:u64)->u64{if queued>=2{65}else if queued>=1&&age>=period/2{70}else{75}}
-pub fn present_gate(mode:u64,fps:u64)->u64{if mode==13||immediate(mode){0}else if fps==60{match mode{121=>5000,122=>2000,_=>10000}}else{12000}}
+pub fn present_gate(mode:u64,fps:u64)->u64{if mode==13||immediate(mode){0}else if fps==60{match mode{121=>5000,122=>2000,_=>10000}}else if fps==30&&matches!(mode,136|137){0}else{12000}}
 #[cfg(test)]mod b447_tests{use super::*;#[test]fn modes(){for m in 116..=122{assert!(ultra(m));assert_eq!(queue_limit_for(6,16667,m),8);assert_eq!(ultra_floor(30000,33333,32,m),30000);assert_eq!(ultra_floor(20000,16667,0,m),20000);assert_eq!(recovery_floor(15000,16667,32,1,20000,m),10000);assert!(!refined(m));}assert_eq!(ultra_floor(15000,16667,32,116),11666);assert_eq!(ultra_floor(15000,16667,32,117),10833);assert_eq!(ultra_floor(15000,16667,32,118),10000);assert_eq!(adaptive_pace(0,0,16667),75);assert_eq!(adaptive_pace(1,10000,16667),70);assert_eq!(adaptive_pace(2,0,16667),65);assert_eq!(present_gate(120,60),0);assert_eq!(present_gate(121,60),5000);assert_eq!(present_gate(122,60),2000);assert_eq!(present_gate(103,60),10000);}}
 
 // B448 lab-only recovery window. Restore the original Pace75 policy while
@@ -173,3 +173,12 @@ pub fn set_recovery_pace(active:bool){RECOVERY_PACE.store(active,Relaxed);}
 // B448: the real hybrid worker previously hardcoded 2000us. Only dedicated
 // test modes vary the depth-two delay; depth>=3 remains unchanged.
 pub fn hybrid_delay()->u64{match MODE.load(Relaxed){127=>0,128=>1000,_=>2000}}
+
+// B449: native one-pending get-only probes, strictly on a confirmed 30fps
+// source. Target phase is measured from actual AU submission start, not
+// from end of the ordinary decode. No fake AUs and no flush of references.
+pub fn mode30()->u64{MODE.load(Relaxed)}
+pub fn phase30(mode:u64)->Option<u64>{match mode{130=>Some(8000),131=>Some(12000),132|137=>Some(16000),133=>Some(20000),134=>Some(24000),_=>None}}
+pub fn plan30(mode:u64,seq:u64,pending:usize,period:u64,raw:Option<u64>,phase:u64,ready:bool)->Option<(u64,bool)>{if period!=33333||!matches!(raw,Some(27000..=40000))||seq<32||pending!=1||!ready{return None;}let target=phase30(mode)?;Some((target.saturating_sub(phase),true))}
+pub fn depth_for(period:u64)->usize{if period==33333&&phase30(mode30()).is_some(){1}else{forced_depth()}}
+#[cfg(test)]mod b449_tests{use super::*;#[test]fn one_pending_guard(){for (mode,phase) in [(130,8000),(131,12000),(132,16000),(133,20000),(134,24000),(137,16000)]{assert_eq!(phase30(mode),Some(phase));assert_eq!(plan30(mode,32,1,33333,Some(33333),4000,true),Some((phase-4000,true)));assert_eq!(plan30(mode,32,1,33333,Some(33333),phase+500,true),Some((0,true)));assert_eq!(plan30(mode,31,1,33333,Some(33333),0,true),None);assert_eq!(plan30(mode,32,2,33333,Some(33333),0,true),None);assert_eq!(plan30(mode,32,1,16667,Some(16667),0,true),None);assert_eq!(plan30(mode,32,1,33333,Some(16667),0,true),None);assert_eq!(plan30(mode,32,1,33333,Some(33333),0,false),None);assert_eq!(queue_limit_for(4,33333,mode),4);}assert_eq!(phase30(103),None);assert_eq!(present_gate(136,30),0);assert_eq!(present_gate(137,30),0);assert_eq!(present_gate(137,60),10000);assert!(within_budget(33333,4000,0,20000,8500));assert!(!within_budget(33333,5000,0,20000,8500));}}
