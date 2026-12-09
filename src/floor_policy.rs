@@ -169,3 +169,7 @@ pub fn present_gate(mode:u64,fps:u64)->u64{if mode==13||immediate(mode){0}else i
 static RECOVERY_PACE:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 pub fn set_recovery_pace(active:bool){RECOVERY_PACE.store(active,Relaxed);}
 #[cfg(test)]mod b448_tests{use super::*;#[test]fn aggressive_modes(){for m in 123..=129{assert!(ultra(m));assert_eq!(queue_limit_for(6,16667,m),8);assert_eq!(ultra_floor(30000,33333,32,m),30000);assert_eq!(ultra_floor(20000,16667,0,m),20000);assert!(!immediate(m));assert!(!refined(m));}assert_eq!(ultra_floor(15000,16667,32,123),9166);assert_eq!(ultra_floor(15000,16667,32,124),8333);assert_eq!(ultra_floor(15000,16667,32,125),7500);}}
+
+// B448: the real hybrid worker previously hardcoded 2000us. Only dedicated
+// test modes vary the depth-two delay; depth>=3 remains unchanged.
+pub fn hybrid_delay()->u64{match MODE.load(Relaxed){127=>0,128=>1000,_=>2000}}
