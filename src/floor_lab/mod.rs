@@ -105,13 +105,13 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  let due=|i:u64|start+Duration::from_micros(plan::frame(i,fps,mixed,burst).0);
  let mut next_progress=start+Duration::from_secs(if seconds<=30{5}else{15});
  let mut next_hud=start;let mut last_sync=0u64;let mut sync_seen=0u64;let mut last_loop=Instant::now();let mut max_loop_gap=0u64;let mut hud_cost=Hist::new();let mut sync_cost=Hist::new();
- hud.update(c,&format!("B449 | Group {}/1 | CASE {}/21 | {} | {fps} FPS",1,idx,profile.name),"Starting...",0.)?;
+ hud.update(c,&format!("B449 | Group {}/1 | CASE {}/{} | {} | {fps} FPS",1,idx,count,profile.name),"Starting...",0.)?;
  let mut interrupted=false;
  let mut health=plan::Health::default();let (mut first,mut last)=(Hist::new(),Hist::new());let mut phases=[Hist::new(),Hist::new(),Hist::new()];let mut prev_period=0u64;let mut phase_mismatch=0u64;
  while Instant::now()<end+Duration::from_millis(350){
   if abort(e){interrupted=true;break;}
   let loop_gap=us(last_loop.elapsed());last_loop=Instant::now();max_loop_gap=max_loop_gap.max(loop_gap);
-  if show_hud&&Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B449 | Group {}/1 | CASE {}/21 | {} | {fps} FPS",1,idx,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
+  if show_hud&&Instant::now()>=next_hud{let elapsed=start.elapsed().as_secs().min(seconds);let at=Instant::now();if let Err(err)=hud.update(c,&format!("B449 | Group {}/1 | CASE {}/{} | {} | {fps} FPS",1,idx,count,profile.name),&format!("{elapsed}/{seconds}s | left {}s | {:.2} ms mean | {:.2} ms P95 | frames {presented} | errors {} | Circle: stop",seconds-elapsed,total.mean()as f64/1000.,total.pct(95)as f64/1000.,errors+cfg::PULL_ERRORS.load(Relaxed)),elapsed as f32/seconds as f32){writeln!(r,"HUD_ERROR {err:#}")?;errors+=1;break;}hud_cost.add(us(at.elapsed()));next_hud=Instant::now()+Duration::from_secs(1);}
   if next<n&&Instant::now()>=due(next){
    if profile.mode==126&&recovery_until.is_some_and(|until|next>=until){cfg::set_recovery_pace(false);recovery_until=None;}
    let (_,period,rtp)=plan::frame(next,fps,mixed,burst);if period!=prev_period{writeln!(r,"CADENCE ordinal={next} period_us={period} rtp={rtp}")?;prev_period=period;}
@@ -175,11 +175,11 @@ fn run_case(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:P
  if !completed{bail!("invalid case: attempted={next}/{n} errors={errors} pull_errors={pull_errors} pts_errors={pts_errors} unmatched={unmatched} verified={presented}");}
  Ok(Score{profile,fps,mean:score_mean,p95:score_p95,p99:score_p99,coverage,eligible,recovery_max,gap_max})
 }
-fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,loss:bool,home:bool,idx:usize,count:usize,hud:&mut Hud)->Result<Option<Score>>{
- screen(c,hud,&format!("Group {}/1 | Case {}/21: {} / {fps} FPS",1,idx,profile.name),&format!("Duration: {seconds}s | format {} | burst={burst} | loss={loss} | home={home}",profile.quality.name()))?;
+fn execute(c:&mut Canvas<Window>,e:&mut sdl2::EventPump,r:&mut Report,profile:Profile,fps:u64,seconds:u64,burst:bool,loss:bool,home:bool,idx:usize,count:usize,hud:&mut Hud,root:&str)->Result<Option<Score>>{
+ screen(c,hud,&format!("Group {}/1 | Case {}/{}: {} / {fps} FPS",1,idx,count,profile.name),&format!("Duration: {seconds}s | format {} | burst={burst} | loss={loss} | home={home}",profile.quality.name()))?;
  writeln!(r,"CASE_BEGIN id={idx} api={} profile={profile:?} fps={fps} seconds={seconds} burst={burst} loss={loss} home={home}",crate::floor_policy::api_name())?;memory(r)?;
  // Persist a small separate marker before any undocumented call. Outside timing.
- let mut marker=OpenOptions::new().create(true).truncate(true).write(true).open(format!("{DIR}/last-case.txt"))?;
+ let mut marker=OpenOptions::new().create(true).truncate(true).write(true).open(format!("{root}/last-case.txt"))?;
  writeln!(marker,"B449 api={} case={idx} fps={fps} profile={} phase=before_native_init",crate::floor_policy::api_name(),profile.name)?;
  marker.sync_all()?;drop(marker);flush(r)?;
  match run_case(c,e,r,profile,fps,seconds,burst,loss,home,hud,idx,count){Ok(s)=>Ok(Some(s)),Err(err)=>{
@@ -196,19 +196,21 @@ pub fn run()->Result<bool>{
  let mut c=video.window("GreenVita Floor Lab",W,H).position_centered().build()?.into_canvas().accelerated().build().map_err(anyhow::Error::msg)?;
  c.set_logical_size(W,H).map_err(anyhow::Error::msg)?;
  let mut hud=Hud::new();
- let mut state=match suite::Suite::open(DIR)?{
-  Some(s)=>s,
-  None=>{
-   screen(&mut c,&mut hud,"30 FPS latency lab","X: Start 21 automatic cases\n29 minutes timed tests.\nCircle: exit. Keep the console awake.")?;
-   'choose:loop{
-    for v in e.poll_iter(){match v{
-     Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>break 'choose,
-     Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}=>return Ok(false),_=>{}
-    }}std::thread::sleep(Duration::from_millis(30));
-   }
-   suite::Suite::create(DIR)?
-  }
+ // Independent quick/full checkpoints; existing full suite remains compatible.
+ let quick_root=format!("{DIR}/quick");
+ let full_pending=suite::Suite::open(DIR)?.is_some();
+ let quick_pending=suite::Suite::open(&quick_root)?.is_some();
+ let detail=format!("X: Full / 29 min{}\nSquare: Quick / 4 min 35 sec{}\nCircle: exit. Keep the console awake.",if full_pending{" (resume)"}else{""},if quick_pending{" (resume)"}else{""});
+ screen(&mut c,&mut hud,"30 FPS latency lab",&detail)?;
+ let quick='choose:loop{
+  for v in e.poll_iter(){match v{
+   Event::ControllerButtonDown{button:Button::A,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Return),..}=>break 'choose false,
+   Event::ControllerButtonDown{button:Button::X,..}|Event::KeyDown{keycode:Some(sdl2::keyboard::Keycode::Q),..}=>break 'choose true,
+   Event::Quit{..}|Event::AppWillEnterBackground{..}|Event::AppDidEnterBackground{..}|Event::ControllerButtonDown{button:Button::B,..}=>return Ok(false),_=>{}
+  }}std::thread::sleep(Duration::from_millis(30));
  };
+ let root=if quick{quick_root.as_str()}else{DIR};
+ let state=match suite::Suite::open(root)?{Some(s)=>s,None=>suite::Suite::create(root)?};
  let Some(api)=state.next()? else {
   let path=state.finalize()?;
   screen(&mut c,&mut hud,"Suite finished",&format!("All cases accounted for (see statuses).\nSend {path}\nCircle to exit."))?;
@@ -231,7 +233,6 @@ pub fn run()->Result<bool>{
  }
  let (native_api,home)=plan::group(api);
  crate::floor_policy::select_api(native_api);
- let quick=true;
  unsafe{sdl2::sys::SDL_DisableScreenSaver();}
  struct Awake;impl Drop for Awake{fn drop(&mut self){unsafe{sdl2::sys::SDL_EnableScreenSaver();}}}let _awake=Awake;
  let _performance=crate::experimental::PerformanceMode::engage();crate::experimental::pin_render();
@@ -241,22 +242,22 @@ pub fn run()->Result<bool>{
  writeln!(r,"B449 api={} mode={} parent=80dd522d810d88feec036b062e13ba92de00452f renderer={} scope=offline_AU_enqueue_to_present_return_not_photon no_login=true no_fallback=true frame_pool=PHYCONT_NC internal_codec_pool=PHYCONT_NC",crate::floor_policy::api_name(),if quick{"QUICK"}else{"FULL"},c.info().name)?;
  unsafe{writeln!(r,"CLOCK arm={} bus={} gpu={} xbar={}",vitasdk_sys::scePowerGetArmClockFrequency(),vitasdk_sys::scePowerGetBusClockFrequency(),vitasdk_sys::scePowerGetGpuClockFrequency(),vitasdk_sys::scePowerGetGpuXbarClockFrequency())?;}flush(&mut r)?;
  // One persistent painter/context across all screens; no repeated isolated decoder allocations.
- let count=plan::count(api);let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
+ let count=if quick{plan::QUICK_TOTAL}else{plan::count(api)};let mut attempted=0usize;let mut completed=0usize;let mut strict=0usize;
  let result=(||->Result<()>{
-  let seconds=if quick{26}else{45};
   let mut trial=|profile:Profile,fps:u64,burst:bool,loss:bool,home:bool,seconds:u64|->Result<Score>{
    attempted+=1;
-   if let Some(s)=execute(&mut c,&mut e,&mut r,profile,fps,seconds,burst,loss,home,attempted,count,&mut hud)?{
+   if let Some(s)=execute(&mut c,&mut e,&mut r,profile,fps,seconds,burst,loss,home,attempted,count,&mut hud,root)?{
     completed+=1;if s.eligible{strict+=1;}
     writeln!(r,"CASE_SCORE id={attempted} profile={} delay_us={} format={} fps={} home={home} mean_us={} p95_us={} p99_us={} coverage_bp={} strict_eligible={}",s.profile.name,s.profile.fast,s.profile.quality.name(),s.fps,s.mean,s.p95,s.p99,s.coverage,s.eligible)?;flush(&mut r)?;
     return Ok(s);
    }Err(anyhow::anyhow!("case did not return a score"))
   };
-  let specs=plan::cases(api);let mut ranks=Vec::new();let mut scores=Vec::new();
+  let specs=if quick{plan::quick_cases(api)}else{plan::cases(api)};let mut ranks=Vec::new();let mut scores=Vec::new();
   for spec in &specs[..plan::SCREEN]{let profile=Profile{name:spec.name,mode:spec.mode,fast:2000,slow:2000,quality:Q::LowLatency};let s=trial(profile,spec.fps,spec.burst,spec.loss,false,spec.seconds)?;ranks.push(s.rank());scores.push(s);}
   let chosen=plan::select449(ranks[0],&ranks[1..]);
   for (i,spec) in specs.iter().enumerate().skip(plan::SCREEN){let mode=if matches!(i,10|12|14|16|18){chosen}else{spec.mode};let delay=plan::delay448(mode);let profile=Profile{name:spec.name,mode,fast:delay,slow:delay,quality:Q::LowLatency};let home=matches!(i,13|14|17|18|20);scores.push(trial(profile,spec.fps,spec.burst,spec.loss,home,spec.seconds)?);}
   drop(trial);
+  if quick{let smooth_pass=plan::no_regression448(scores[9].rank(),scores[10].rank());let provisional=if smooth_pass{chosen}else{103};writeln!(r,"B449_QUICK_DECISION screened_mode={chosen} smooth_pass={smooth_pass} provisional_mode={provisional} release_ready=false endurance_tested=false recovery_tested=false offline_only=true screen_candidates={ranks:?}")?;flush(&mut r)?;return Ok(());}
   let smooth_pass=plan::no_regression448(scores[9].rank(),scores[10].rank());
   let endurance_pass=plan::no_regression448(scores[11].rank(),scores[12].rank())&&(chosen==103||plan::improves449(scores[11].rank(),scores[12].rank()));
   let home_pass=plan::no_regression448(scores[13].rank(),scores[14].rank());
@@ -285,7 +286,7 @@ pub fn run()->Result<bool>{
  state.finish_group(api,status,attempted,completed,strict,&reason)?;
  if state.next()?.is_none(){
   let summary=state.finalize()?;
-  screen(&mut c,&mut hud,"Suite finished",&format!("21 planned cases; failures counted separately.\nSend report:\n{summary}\nCircle to exit."))?;
+  screen(&mut c,&mut hud,"Suite finished",&format!("{count} planned cases; failures counted separately.\nSend report:\n{summary}\nCircle to exit."))?;
   loop{if abort(&mut e){break;}std::thread::sleep(Duration::from_millis(50));}return Ok(false);
  }
  screen(&mut c,&mut hud,&format!("Group {}/1: {status}",api+1),"Saving results and restarting for the next group...")?;
