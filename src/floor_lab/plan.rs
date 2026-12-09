@@ -1,15 +1,15 @@
 //! B444: single fixed-reserve hybrid candidate, both transport policies.
-pub const GROUPS:usize=2;
+pub const GROUPS:usize=1;
 pub const TOTAL:usize=8;
-pub fn count(group:usize)->usize{assert!(group<GROUPS);4}
-pub fn group(i:usize)->(u64,bool){assert!(i<GROUPS);(4,i==1)}
-pub fn ordinal(group:usize,local:usize)->usize{group*4+local}
+pub fn count(group:usize)->usize{assert!(group<GROUPS);8}
+pub fn group(i:usize)->(u64,bool){assert!(i<GROUPS);(4,false)}
+pub fn ordinal(group:usize,local:usize)->usize{group*8+local}
 #[derive(Clone,Copy,Debug)]
 pub struct Case{pub name:&'static str,pub mode:u64,pub delay:u64,pub fps:u64,pub seconds:u64,pub burst:bool,pub loss:bool,pub bgr:bool}
 pub fn cases(group:usize)->Vec<Case>{
  assert!(group<GROUPS);
  let c=|name,mode,fps,seconds,loss|Case{name,mode,delay:2000,fps,seconds,burst:true,loss,bgr:false};
- vec![c("legacy_loss60",17,60,60,true),c("prepared_loss60",21,60,60,true),c("legacy_loss30",17,30,60,true),c("prepared_loss30",21,30,60,true)]
+ vec![c("b445_reference",100,60,60,false),c("immediate_present",104,60,60,false),c("pace85",101,60,60,false),c("pace80",102,60,60,false),c("pace75",103,60,60,false),c("refined_reserve",108,60,60,false),c("selected_combination",100,60,120,false),c("selected_loss_home",100,60,120,true)]
 }
 pub fn mixed(mode:u64)->bool{mode==20}
 pub fn frame_count(seconds:u64,fps:u64,mixed:bool)->u64{if mixed{4500}else{seconds*fps}}
@@ -52,7 +52,7 @@ pub fn latency_pass(fps:u64,mean:u64,p95:u64,p99:u64,coverage:u64,first:u64,last
  mean<limit&&p95<=p95lim&&p99<=p99lim&&coverage>=9900&&first_n>=fps*9&&last_n>=fps*9&&last<=first.saturating_add(5_000)&&max_bad<500_000&&peak<=4&&resets==0
 }
 #[cfg(test)]mod tests{use super::*;
- #[test]fn matrix(){let c=(0..GROUPS).flat_map(cases).collect::<Vec<_>>();assert_eq!(c.len(),TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),480);assert_eq!(group(0),(4,false));assert_eq!(group(1),(4,true));assert_eq!(ordinal(1,4),8);}
+ #[test]fn matrix(){let c=(0..GROUPS).flat_map(cases).collect::<Vec<_>>();assert_eq!(c.len(),TOTAL);assert_eq!(c.iter().map(|x|x.seconds).sum::<u64>(),600);assert_eq!(group(0),(4,false));assert_eq!(ordinal(0,8),8);}
  #[test]fn cadence(){assert_eq!(frame_count(90,60,true),4500);assert_eq!(frame(1799,60,true,false),(29_983_333,16667,2_700_000));assert_eq!(frame(1800,60,true,false),(30_000_000,33333,2_703_000));assert_eq!(frame(2699,60,true,false),(59_966_666,33333,5_400_000));assert_eq!(frame(2700,60,true,false),(60_000_000,16667,5_401_500));assert_eq!(frame(4499,60,true,false).2,8_100_000);assert_eq!(phase(30_000_000),1);assert_eq!(phase(60_000_000),2);}
  #[test]fn criteria(){assert!(latency_pass(60,25000,50000,100000,9999,25000,26000,600,600,0,3,0));assert!(!latency_pass(60,199449,324999,343749,9971,40000,320000,600,600,1000000,20,0));assert!(latency_pass(30,40000,70000,100000,9999,40000,41000,300,300,0,3,0));assert!(!phase_pass(1,590,40000,70000,110000));assert!(phase_pass(1,599,40000,70000,110000));}
 }
@@ -64,3 +64,16 @@ impl RecoveryGate{
  pub fn accepted(&mut self,idr:bool){if self.waiting&&idr{self.waiting=false;self.accepted_idr+=1;}}
 }
 #[cfg(test)]mod recovery_tests{use super::*;#[test]fn single_request(){let mut g=RecoveryGate::default();assert!(g.start(false));assert!(!g.start(true));assert!(!g.allows(false,true));assert!(!g.allows(true,false));assert!(g.allows(true,true));g.accepted(true);assert!(!g.waiting);assert_eq!(g.requests,1);assert_eq!(g.accepted_idr,1);assert!(g.start(true));assert_eq!(g.unexpected,1);}}
+
+ // Compare only valid cases. Require a meaningful gain with no substantial
+ // tail regression. Selection is a lab decision, not a production feature.
+ #[derive(Clone,Copy,Debug)]pub struct Rank{pub mode:u64,pub mean:u64,pub p95:u64,pub p99:u64,pub coverage:u64,pub eligible:bool}
+ pub fn improves(base:Rank,c:Rank)->bool{base.eligible&&c.eligible&&c.mean.saturating_add(500)<=base.mean&&c.p95<=base.p95.saturating_add(2000)&&c.p99<=base.p99.saturating_add(5000)&&c.coverage.saturating_add(20)>=base.coverage}
+ pub fn combine(base:Rank,others:&[Rank])->u64{
+  let pace=others.iter().filter(|x|(101..=103).contains(&x.mode)&&improves(base,**x)).min_by_key(|x|(x.mean,x.p95,x.p99,x.mode)).map_or(0,|x|x.mode-100);
+  let present=if others.iter().any(|x|x.mode==104&&improves(base,*x)){4}else{0};
+  let reserve=if others.iter().any(|x|x.mode==108&&improves(base,*x)){8}else{0};
+  100+pace+present+reserve
+ }
+ pub fn expected_losses(seconds:u64,warm:u64)->u64{(0..seconds).filter(|s|*s>=warm&&*s%10==5).count()as u64}
+ #[cfg(test)]mod selection_tests{use super::*;#[test]fn excludes_unhealthy(){let b=Rank{mode:100,mean:25000,p95:40000,p99:90000,coverage:9999,eligible:true};let p=Rank{mode:101,mean:24000,..b};let p2=Rank{mode:102,mean:23500,p95:45000,..b};let early=Rank{mode:104,mean:24500,..b};let reserve=Rank{mode:108,mean:22000,eligible:false,..b};assert_eq!(combine(b,&[p,p2,early,reserve]),105);assert_eq!(combine(b,&[]),100);assert_eq!(expected_losses(120,10),11);assert_eq!(expected_losses(60,10),5);}}

@@ -1,7 +1,7 @@
 //! Durable per-process suite checkpoint. Only the isolated lab directory is touched.
 use std::{fs::{self,File,OpenOptions},io::{self,Write,Read},path::{Path,PathBuf}};
-const N:usize=2;
-fn planned(i:usize)->usize{[4,4][i]}
+const N:usize=1;
+fn planned(i:usize)->usize{[8][i]}
 pub struct Suite{root:PathBuf,dir:PathBuf}
 fn new_file(path:&Path,bytes:&[u8])->io::Result<()>{let mut f=OpenOptions::new().create_new(true).write(true).open(path)?;f.write_all(bytes)?;f.sync_all()}
 fn valid_id(id:&str)->bool{!id.is_empty()&&id.len()<=24&&id.bytes().all(|b|b.is_ascii_digit())}
@@ -43,9 +43,9 @@ impl Suite{
  pub fn finalize(&self)->io::Result<String>{
   if self.next()?.is_some(){return Err(io::Error::other("suite not finished"));}
   // Rebuild the consolidated report from saved files, never overwrite source logs.
-  let path=self.dir.join("B444-combined.txt");
+  let path=self.dir.join("B446-combined.txt");
   let mut f=File::create(&path)?;
-  writeln!(f,"B444 ALL API SUITE planned_groups=2 planned_cases=8; COMPLETE, FAILED and INTERRUPTED are distinct.")?;
+  writeln!(f,"B446 ALL API SUITE planned_groups=1 planned_cases=8; COMPLETE, FAILED and INTERRUPTED are distinct.")?;
   for i in 0..N{f.write_all(read_small(&self.done(i))?.as_bytes())?;}
   let mut reports=Vec::new();
   for entry in fs::read_dir(&self.dir)?{let p=entry?.path();let n=p.file_name().and_then(|x|x.to_str()).unwrap_or("");if n.starts_with("api-")&&n.ends_with(".txt")&&!n.ends_with("-done.txt")&&!n.ends_with("-running.txt"){reports.push(p);}}
@@ -56,5 +56,5 @@ impl Suite{
 }
 #[cfg(test)]mod tests{
  use super::*;
- #[test]fn lifecycle(){let root=std::env::temp_dir().join(format!("gv-suite-{}",std::process::id()));let _=fs::remove_dir_all(&root);let s=Suite::create(root.to_str().unwrap()).unwrap();assert_eq!(s.next().unwrap(),Some(0));let p=s.begin(0,1).unwrap();fs::write(p,"example").unwrap();let s=Suite::open(root.to_str().unwrap()).unwrap().unwrap();assert!(s.in_progress(0).unwrap());s.pause(0).unwrap();assert!(!s.in_progress(0).unwrap());for i in 0..2{let p=s.begin(i,2).unwrap();fs::write(p,"sample").unwrap();s.finish_group(i,if i==1{"FAILED"}else{"COMPLETE"},planned(i),if i==1{1}else{planned(i)},0,"").unwrap();}assert!(s.next().unwrap().is_none());let p=s.finalize().unwrap();assert!(fs::read_to_string(p).unwrap().contains("status=FAILED"));assert!(Suite::open(root.to_str().unwrap()).unwrap().is_none());fs::remove_dir_all(root).unwrap();}
+ #[test]fn lifecycle(){let root=std::env::temp_dir().join(format!("gv-suite-{}",std::process::id()));let _=fs::remove_dir_all(&root);let s=Suite::create(root.to_str().unwrap()).unwrap();assert_eq!(s.next().unwrap(),Some(0));let p=s.begin(0,1).unwrap();fs::write(p,"example").unwrap();let s=Suite::open(root.to_str().unwrap()).unwrap().unwrap();assert!(s.in_progress(0).unwrap());s.pause(0).unwrap();assert!(!s.in_progress(0).unwrap());for i in 0..1{let p=s.begin(i,2).unwrap();fs::write(p,"sample").unwrap();s.finish_group(i,if i==1{"FAILED"}else{"COMPLETE"},planned(i),if i==1{1}else{planned(i)},0,"").unwrap();}assert!(s.next().unwrap().is_none());let p=s.finalize().unwrap();assert!(fs::read_to_string(p).unwrap().contains("status=COMPLETE"));assert!(Suite::open(root.to_str().unwrap()).unwrap().is_none());fs::remove_dir_all(root).unwrap();}
 }
