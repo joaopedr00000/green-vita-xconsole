@@ -148,6 +148,9 @@ impl App {
                 self.service.api.apply_home_region(self.settings.preferred_cloud_region.as_deref());
                 self.service.api.config.cloud_f2p = credentials.cloud_f2p;
                 self.service.api.config.console_cloud = credentials.console_cloud;
+                if let Some(preferred)=self.settings.preferred_cloud_region.as_deref(){
+                    for offer in [&mut self.service.api.config.cloud_f2p,&mut self.service.api.config.console_cloud].into_iter().flatten(){if offer.regions.iter().any(|r|r.host==preferred){offer.host=preferred.to_owned();}}
+                }
                 self.service.auth = auth;
                 self.service.refresh_xcloud_catalog_backend();
                 // HTTPS handshake RTT is a rough region-selection hint, not xCloud
@@ -160,7 +163,7 @@ impl App {
                         Ok(client) => client,
                         Err(_) => return,
                     };
-                    for region in regions.iter().take(12) {
+                    for region in regions.iter().filter(|r|crate::api_xbox::region::cloud_probe_origin(&r.host).is_some()).take(12) {
                         let start = std::time::Instant::now();
                         if client.head(&region.host).send().await.is_ok() {
                             let ms = start.elapsed().as_millis().min(10_000) as u64;
