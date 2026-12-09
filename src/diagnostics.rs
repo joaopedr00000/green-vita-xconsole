@@ -264,3 +264,6 @@ pub(crate) fn b429_recovery_window(home:bool,count:u64,saved:u64){write_record("
 
 pub(crate) fn internal_api_event(stage:&str,rc:i32,bytes:u32){write_record("b438_internal_api",&format!("stage={stage} rc={rc:#x} bytes={bytes}"));}
 pub(crate) fn internal_api_window(n:u64,u:u64,g:u64,v:u64){write_record("b438_internal_window",&format!("submit_n={n} submit_mean_us={} get_n={g} get_mean_us={}",u/n.max(1),v/g.max(1)));}
+
+pub(crate) fn lab_clock_set(name:&str,requested:i32,rc:i32){write_record("lab_clock_set",&format!("clock={name} requested_mhz={requested} rc={rc:#x}"));}
+pub(crate) fn lab_clock_restore(want:[i32;4],actual:[i32;4]){write_record("lab_clock_restore",&format!("requested={want:?} actual={actual:?} match={}",want==actual));}
