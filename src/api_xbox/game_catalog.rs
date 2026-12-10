@@ -67,6 +67,13 @@ fn extract_games(value: &serde_json::Value) -> Vec<Game> {
         return Vec::new();
     };
 
+    if super::tv_profile::selected().active(){
+        if let Some(entry)=response.results.iter().find(|e|e.slug.as_deref().is_some_and(super::tv_profile::gta_slug)){
+            crate::diagnostics::step("b453_gta_catalog","PRESENT");
+            crate::diagnostics::step("b453_gta_entitlement",if entry.details.has_entitlement{"OWNED"}else{"NOT_OWNED_OR_UNCONFIRMED"});
+            crate::diagnostics::allowed_devices(&entry.details.allowed_device_types);
+        }else{crate::diagnostics::step("b453_gta_catalog","NOT_FOUND_BY_KNOWN_SLUG");}
+    }
     let mut games: Vec<Game> = response
         .results
         .into_iter()
