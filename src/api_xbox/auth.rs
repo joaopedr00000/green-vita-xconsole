@@ -546,11 +546,16 @@ impl MsalAuth {
             "offeringId": offering,
         });
 
+        let profile=super::tv_profile::selected();
+        let tv_ua=profile.ua().filter(|_|super::tv_profile::cloud_offering(offering));
         let headers: &[(&str, &str)] = if offering == "xgpuconsole" {
             &[("x-gssv-client", "XboxOne"), ("User-Agent", XBOX_ONE_USER_AGENT)]
+        } else if let Some(ua)=tv_ua {
+            &[("x-gssv-client", "XboxComBrowser"), ("User-Agent",ua)]
         } else {
             &[("x-gssv-client", "XboxComBrowser")]
         };
+        if tv_ua.is_some(){crate::diagnostics::step("b453_tv_login",profile.label());}
         let response: StreamingTokenResponse = self
             .post_json(
                 format!("https://{offering}.gssv-play-prod.xboxlive.com/v2/login/user"),
@@ -589,7 +594,9 @@ impl MsalAuth {
         crate::diagnostics::step("xgpuconsole_token", "ATTEMPTING");
         // Silently probe the console offering. A refusal must never prevent the
         // unmodified xgpuweb / xgpuwebf2p flow from authenticating.
-        let console_cloud = match self.streaming_token(&gssv_token, "xgpuconsole").await {
+        let profile=super::tv_profile::selected();
+        crate::diagnostics::step("b453_tv_profile",profile.label());
+        let console_cloud = if profile.active(){None}else{match self.streaming_token(&gssv_token, "xgpuconsole").await {
             Ok(credentials) => {
                 crate::diagnostics::step("xgpuconsole_token", "ACCEPTED_NOT_HARDWARE_PROOF");
                 eprintln!("xgpuconsole token accepted; console session is not yet validated");
@@ -600,7 +607,7 @@ impl MsalAuth {
                 eprintln!("xgpuconsole token unavailable; falling back to xgpuweb: {error:#}");
                 None
             }
-        };
+        }};
 
         let primary = self.streaming_token(&gssv_token, "xgpuweb").await;
         let f2p = self.streaming_token(&gssv_token, "xgpuwebf2p").await;
