@@ -183,6 +183,12 @@ struct StreamingRegion {
 
 impl StreamingTokenResponse {
     fn into_credentials(self) -> Result<EndpointCredentials> {
+        // Read-only, unverified claim hint; never persist raw credentials or payload.
+        let hint=super::tv_profile::readable_payload(&self.gs_token).and_then(|p|serde_json::from_slice::<serde_json::Value>(&p).ok()).map(|v|{
+            let c=v.get("devicetype").or_else(||v.get("deviceType")).or_else(||v.get("DeviceType")).and_then(|x|x.as_str());
+            match c{Some(s) if s.eq_ignore_ascii_case("SAMSUNGTV")=>"SAMSUNGTV",Some(s) if s.eq_ignore_ascii_case("XBOXONE")=>"XBOXONE",Some(s) if s.eq_ignore_ascii_case("SCARLETT")=>"SCARLETT",Some(s) if s.eq_ignore_ascii_case("WIN32")=>"WIN32",Some(s) if s.eq_ignore_ascii_case("ANDROID")=>"ANDROID",Some(s) if s.eq_ignore_ascii_case("IOS")=>"IOS",Some(s) if s.eq_ignore_ascii_case("WEB")=>"WEB",Some(_)=>"OTHER",None=>"CLAIM_ABSENT"}
+        }).unwrap_or("OPAQUE_OR_UNREADABLE");
+        crate::diagnostics::step("b455_gssv_unverified_device_claim",hint);
         let all = self.offering_settings.regions;
         let region = all.iter()
             .find(|region| region.is_default && region.base_uri.starts_with("https://"))
@@ -548,7 +554,7 @@ impl MsalAuth {
 
         let profile=super::tv_profile::selected();
         let tv_ua=profile.ua().filter(|_|super::tv_profile::cloud_offering(offering));
-        let mut headers=vec![("x-gssv-client",if offering=="xgpuconsole"{"XboxOne"}else{"XboxComBrowser"})];
+        let mut headers=vec![("x-gssv-client",if offering=="xgpuconsole"{"XboxOne"}else if super::tv_profile::cloud_offering(offering){profile.client_header()}else{"XboxComBrowser"})];
         if offering=="xgpuconsole"{headers.push(("User-Agent",XBOX_ONE_USER_AGENT));}
         else if let Some(ua)=tv_ua{headers.push(("User-Agent",ua));}
         if tv_ua.is_some(){crate::diagnostics::step("b453_tv_login",profile.label());}
