@@ -353,7 +353,7 @@ impl ApiClient {
             .request(method, url)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
-            .header("X-Gssv-Client", if is_console { "XboxOne" } else { "XboxComBrowser" })
+            .header("X-Gssv-Client", if is_console { "XboxOne" } else { tv.client_header() })
             .header("X-MS-Device-Info", if is_console { XBOX_ONE_DEVICE_INFO_JSON } else { tv_info.as_deref().unwrap_or(DEVICE_INFO_JSON) });
         if is_console {
             request = request.header("User-Agent", XBOX_ONE_USER_AGENT);
