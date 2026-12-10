@@ -548,18 +548,14 @@ impl MsalAuth {
 
         let profile=super::tv_profile::selected();
         let tv_ua=profile.ua().filter(|_|super::tv_profile::cloud_offering(offering));
-        let headers: &[(&str, &str)] = if offering == "xgpuconsole" {
-            &[("x-gssv-client", "XboxOne"), ("User-Agent", XBOX_ONE_USER_AGENT)]
-        } else if let Some(ua)=tv_ua {
-            &[("x-gssv-client", "XboxComBrowser"), ("User-Agent",ua)]
-        } else {
-            &[("x-gssv-client", "XboxComBrowser")]
-        };
+        let mut headers=vec![("x-gssv-client",if offering=="xgpuconsole"{"XboxOne"}else{"XboxComBrowser"})];
+        if offering=="xgpuconsole"{headers.push(("User-Agent",XBOX_ONE_USER_AGENT));}
+        else if let Some(ua)=tv_ua{headers.push(("User-Agent",ua));}
         if tv_ua.is_some(){crate::diagnostics::step("b453_tv_login",profile.label());}
         let response: StreamingTokenResponse = self
             .post_json(
                 format!("https://{offering}.gssv-play-prod.xboxlive.com/v2/login/user"),
-                headers,
+                &headers,
                 &body,
                 &format!("streaming token (offering {offering})"),
             )
@@ -591,12 +587,11 @@ impl MsalAuth {
         let home = self.streaming_token(&gssv_token, "xhome").await?;
 
         crate::diagnostics::step("authentication", "XSTS_OK");
-        crate::diagnostics::step("xgpuconsole_token", "ATTEMPTING");
         // Silently probe the console offering. A refusal must never prevent the
         // unmodified xgpuweb / xgpuwebf2p flow from authenticating.
         let profile=super::tv_profile::selected();
         crate::diagnostics::step("b453_tv_profile",profile.label());
-        let console_cloud = if profile.active(){None}else{match self.streaming_token(&gssv_token, "xgpuconsole").await {
+        let console_cloud = if profile.active(){crate::diagnostics::step("xgpuconsole_token","SKIPPED_TV_EXPERIMENT");None}else{crate::diagnostics::step("xgpuconsole_token","ATTEMPTING");match self.streaming_token(&gssv_token, "xgpuconsole").await {
             Ok(credentials) => {
                 crate::diagnostics::step("xgpuconsole_token", "ACCEPTED_NOT_HARDWARE_PROOF");
                 eprintln!("xgpuconsole token accepted; console session is not yet validated");
