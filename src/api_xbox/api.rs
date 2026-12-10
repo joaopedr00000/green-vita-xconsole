@@ -178,7 +178,7 @@ impl ApiClient {
         title_or_server_id: &str,
         allow_console: bool,
     ) -> Result<Stream> {
-        let body = json!({
+        let mut body = json!({
             "clientSessionId": "",
             "titleId": if kind == StreamKind::Cloud { title_or_server_id } else { "" },
             "systemUpdateGroup": "",
@@ -204,7 +204,12 @@ impl ApiClient {
             return Ok(stream);
         }
 
-        if allow_console {
+        let tv=super::tv_profile::selected();
+        if tv.active(){
+            if tv.metadata(){body["settings"]["osName"]=json!("tizen");}
+            crate::diagnostics::step("b453_tv_launch",tv.label());
+        }
+        if allow_console && !tv.active() {
             if let Some(credentials) = self.config.console_cloud.clone() {
                 let mut console_body = body.clone();
                 console_body["settings"]["sdkType"] = json!("console");
@@ -291,9 +296,11 @@ impl ApiClient {
         body: &Value,
         is_console: bool,
     ) -> Result<Stream> {
-        let response: StartStreamResponse = self
-            .request_json(&credentials, Method::POST, path, Some(body))
-            .await?;
+        let result:Result<StartStreamResponse> = self.request_json(&credentials, Method::POST, path, Some(body)).await;
+        if super::tv_profile::selected().active()&&path.ends_with("/cloud/play")&&!is_console{
+            match &result{Ok(_)=>crate::diagnostics::step("b453_tv_session","CREATED_NOT_VIDEO_PROOF"),Err(e)=>crate::diagnostics::failure("b453_tv_session",&e.to_string())}
+        }
+        let response=result?;
         Ok(Stream::new(self.clone(), credentials, response, is_console))
     }
 
@@ -329,16 +336,28 @@ impl ApiClient {
         let is_console = self.config.console_cloud.as_ref()
             .is_some_and(|console| console.host == credentials.host
                 && console.token == credentials.token);
+        let tv=super::tv_profile::selected();
+        let is_cloud=!is_console&&!credentials.token.is_empty()&&(credentials.token==self.config.cloud.token||self.config.cloud_f2p.as_ref().is_some_and(|f|f.token==credentials.token))&&credentials.token!=self.config.home.token;
+        let tv=if is_cloud{tv}else{super::tv_profile::Profile::Original};
+        let mut tv_info=None;
+        if let Some((version,model,chrome))=tv.tv_fields(){
+            let mut info:Value=serde_json::from_str(DEVICE_INFO_JSON).context("invalid static web device info")?;
+            info["dev"]["hw"]["make"]=json!("Samsung");info["dev"]["hw"]["model"]=json!(model);
+            info["dev"]["os"]["name"]=json!("tizen");info["dev"]["os"]["ver"]=json!(version);info["dev"]["os"]["platform"]=json!("tv");
+            info["dev"]["browser"]["browserVersion"]=json!(chrome);
+            // Keep the actual supported video dimensions and web SDK metadata.
+            tv_info=Some(info.to_string());
+        }
         let mut request = self
             .client
             .request(method, url)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .header("X-Gssv-Client", if is_console { "XboxOne" } else { "XboxComBrowser" })
-            .header("X-MS-Device-Info", if is_console { XBOX_ONE_DEVICE_INFO_JSON } else { DEVICE_INFO_JSON });
+            .header("X-MS-Device-Info", if is_console { XBOX_ONE_DEVICE_INFO_JSON } else { tv_info.as_deref().unwrap_or(DEVICE_INFO_JSON) });
         if is_console {
             request = request.header("User-Agent", XBOX_ONE_USER_AGENT);
-        }
+        }else if let Some(ua)=tv.ua(){request=request.header("User-Agent",ua);}
 
         if !credentials.token.is_empty() {
             request = request.bearer_auth(&credentials.token);
