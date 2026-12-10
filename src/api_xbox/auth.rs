@@ -546,11 +546,12 @@ impl MsalAuth {
             "offeringId": offering,
         });
 
-        let headers: &[(&str, &str)] = if offering == "xgpuconsole" {
-            &[("x-gssv-client", "XboxOne"), ("User-Agent", XBOX_ONE_USER_AGENT)]
-        } else {
-            &[("x-gssv-client", "XboxComBrowser")]
-        };
+        let profile=super::tv_profile::selected();
+        let tv_ua=profile.ua().filter(|_|super::tv_profile::cloud_offering(offering));
+        let mut headers=vec![("x-gssv-client",if offering=="xgpuconsole"{"XboxOne"}else{"XboxComBrowser"})];
+        if offering=="xgpuconsole"{headers.push(("User-Agent",XBOX_ONE_USER_AGENT));}
+        else if let Some(ua)=tv_ua{headers.push(("User-Agent",ua));}
+        if tv_ua.is_some(){crate::diagnostics::step("b453_tv_login",profile.label());}
         // Dedicated GSSV client: never forward credentials or regional headers
         // across redirects. Only the fixed Xbox login origins are used.
         let client=Client::builder().timeout(REQUEST_TIMEOUT)
@@ -562,7 +563,7 @@ impl MsalAuth {
             _=>bail!("unexpected streaming offering"),
         };
         let mut request=client.post(&url).json(&body);
-        for (k,v) in headers{request=request.header(*k,*v);}
+        for (k,v) in headers{request=request.header(k,v);}
         let mut response=self.send_startup_request(request.try_clone().context("GSSV request not replayable")?,stage,retry).await?;
         if response.status().is_success(){return response.json::<StreamingTokenResponse>().await.context("GSSV response decode failed")?.into_credentials();}
         let mut status=response.status();
@@ -660,10 +661,11 @@ impl MsalAuth {
         let home = self.streaming_token(&gssv_token, "xhome").await?;
 
         crate::diagnostics::step("authentication", "XSTS_OK");
-        crate::diagnostics::step("xgpuconsole_token", "ATTEMPTING");
         // Silently probe the console offering. A refusal must never prevent the
         // unmodified xgpuweb / xgpuwebf2p flow from authenticating.
-        let mut console_cloud = match self.streaming_token(&gssv_token, "xgpuconsole").await {
+        let profile=super::tv_profile::selected();
+        crate::diagnostics::step("b453_tv_profile",profile.label());
+        let mut console_cloud = if profile.active(){crate::diagnostics::step("xgpuconsole_token","SKIPPED_TV_EXPERIMENT");None}else{crate::diagnostics::step("xgpuconsole_token","ATTEMPTING");match self.streaming_token(&gssv_token, "xgpuconsole").await {
             Ok(credentials) => {
                 crate::diagnostics::step("xgpuconsole_token", "ACCEPTED_NOT_HARDWARE_PROOF");
                 eprintln!("xgpuconsole token accepted; console session is not yet validated");
@@ -674,7 +676,7 @@ impl MsalAuth {
                 eprintln!("xgpuconsole token unavailable; falling back to xgpuweb: {error:#}");
                 None
             }
-        };
+        }};
 
         let primary = self.streaming_token(&gssv_token, "xgpuweb").await;
         let f2p = self.streaming_token(&gssv_token, "xgpuwebf2p").await;
