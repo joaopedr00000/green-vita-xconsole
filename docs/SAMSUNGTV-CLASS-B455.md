@@ -1,0 +1,9 @@
+# B455 — SamsungTV client label experiment
+
+B454 base; artifact-only build, no release, updater disabled. Version 0.3.10-lab.13. Existing app ID GREENVITA, manual installation replaces the app.
+
+A Brazilian B453 test confirmed GTA VI is owned and present, allowedDeviceTypes XBOXONE,SCARLETT,SAMSUNGTV, but Tizen 7 was rejected twice with DeviceTypeNotAllowed. B455 tests whether the literal SAMSUNGTV label is accepted in X-Gssv-Client on cloud login and cloud session requests, holding the Tizen 7 UA and device-info hypothesis fixed. This header value is an experiment, not a documented Samsung native client identity. No claim modification, attestation, entitlement changes, or additional session retry. Existing regional recovery and RC2 video policy retained. The independent research https://github.com/starsix55/gta-vi-cloud-research reports prior negative device-class experiments; success is not expected or guaranteed.
+
+Default without a profile file: samsungtv. The existing ux0:data/green-vita/b453-tv-profile.txt marker can select samsungtv, tizen7 (control), tizen7-ua, tizen9, or original (regional only). Restart fully after changing. If the literal client header is rejected at login, use tizen7 to restore previous behavior. No automatic silent profile fallback; preserve attribution.
+
+New b455_gssv_unverified_device_claim records only known device category, CLAIM_ABSENT, OTHER, or OPAQUE_OR_UNREADABLE for readable token payloads. This is diagnostic only, not cryptographic verification; never logs raw token or payload. The stage can include home, primary cloud, and other successful token responses, in order. Compare with b453_tv_login, b453_tv_profile, b453_tv_session, and first decoded frame. Test an ordinary owned title before GTA VI. Stop if the service rejects the device; no forced catalog entry or new access rights. Use an officially supported device or Remote Play when available. Service terms apply.
