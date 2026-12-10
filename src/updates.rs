@@ -42,7 +42,7 @@ impl Updater{
  pub(crate) fn checking(&self)->bool{self.report().phase==Phase::Checking}
  pub(crate) fn notice(&self,detail:&str){if let Ok(mut s)=self.state.lock(){s.detail=detail.into();}}
  pub(crate) fn check(&self,beta:bool){
-  if option_env!("GREEN_VITA_BUILD")==Some("454"){self.change(Phase::Current,"B454 regional and TV tester build: updates disabled. Install official VPK manually.");return;}
+  if option_env!("GREEN_VITA_BUILD")==Some("455"){self.change(Phase::Current,"B455 SamsungTV class tester build: updates disabled. Install official VPK manually.");return;}
   if self.busy(){self.notice("An installation is already in progress.");return;}
   // Settings and metadata lookup remain usable even when the local installer
   // has blocked a previous transaction. Only download/install checks blocked().
@@ -69,7 +69,7 @@ impl Updater{
   if let Ok(mut pending)=self.check_task.lock(){*pending=Some(task.abort_handle());}
  }
  pub(crate) fn download(&self){
-  if option_env!("GREEN_VITA_BUILD")==Some("454"){self.notice("B454 regional and TV tester build: manual installation only.");return;}
+  if option_env!("GREEN_VITA_BUILD")==Some("455"){self.notice("B455 SamsungTV class tester build: manual installation only.");return;}
   let r=self.report();
   if install::blocked(){self.notice("Direct installation blocked by a previous transaction. Use the official VPK.");return;}
   if r.phase!=Phase::Available{self.notice(match r.phase{Phase::Checking=>"Checking releases. Download is available after the check.",Phase::Manual=>"This release requires manual VPK installation.",Phase::Current=>"No newer release on the selected channel.",_=>"Check for updates before downloading."});return;}
