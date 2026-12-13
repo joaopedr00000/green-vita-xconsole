@@ -150,7 +150,7 @@ impl VideoReceiver {
             if chosen!=self.home_grace_ms{self.home_grace_changes=self.home_grace_changes.saturating_add(1);self.home_grace_ms=chosen;}
             if chosen>grace_ms{self.home_extended_packets=self.home_extended_packets.saturating_add(1);}
             chosen
-        }else{grace_ms};
+        }else{crate::streaming::policy::cloud_b456_reorder_ms(grace_ms,self.jitter_us,self.rtt_us,!self.missing_video_packets.is_empty(),self.rtp.waiting_for_keyframe())};
         self.rtp.set_reorder_grace_ms(grace_ms);
         self.bitrate.packet_received();
         let sample_stats = self.rtp.receive(&self.decoder, packet, keyframe_requested);
@@ -162,7 +162,7 @@ impl VideoReceiver {
             self.home_network_damage=self.home_network_damage.saturating_add(sample_stats.network_damaged as u64);
             self.home_queue_rejected=self.home_queue_rejected.saturating_add(sample_stats.queue_rejected as u64);
             self.bitrate.frame_damaged(sample_stats.network_damaged as u64);
-        }else{self.bitrate.frame_damaged(sample_stats.dropped as u64);}
+        }else{self.bitrate.frame_damaged(sample_stats.network_damaged as u64);}
         if let Some(duration)=sample_stats.source_frame_duration_us {
             self.stats.last_sample_duration_us=Some(duration);self.cadence.observe(duration);
         }
@@ -174,7 +174,7 @@ impl VideoReceiver {
     pub(crate) fn expire_video_hold(&mut self,keyframe_requested:&mut bool){
         let s=self.rtp.expire_held(&self.decoder,keyframe_requested);
         self.stats.dropped=self.stats.dropped.saturating_add(s.dropped as u64);
-        if self.home{self.home_network_damage=self.home_network_damage.saturating_add(s.network_damaged as u64);self.home_queue_rejected=self.home_queue_rejected.saturating_add(s.queue_rejected as u64);self.bitrate.frame_damaged(s.network_damaged as u64);}else{self.bitrate.frame_damaged(s.dropped as u64);}
+        if self.home{self.home_network_damage=self.home_network_damage.saturating_add(s.network_damaged as u64);self.home_queue_rejected=self.home_queue_rejected.saturating_add(s.queue_rejected as u64);self.bitrate.frame_damaged(s.network_damaged as u64);}else{self.bitrate.frame_damaged(s.network_damaged as u64);}
         if let Some(d)=s.source_frame_duration_us{self.stats.last_sample_duration_us=Some(d);self.cadence.observe(d);}
         if s.encoded_resolution.is_some(){self.stats.encoded_resolution=s.encoded_resolution;}
     }
@@ -308,8 +308,12 @@ impl VideoReceiver {
             expedited=count>0;
         }
         if normal_due{
-            for (seq,at,_) in &self.missing_video_packets{
-                if now.saturating_duration_since(*at)>=grace&&count<NACK_REPORT_LIMIT&&!selected[..count].contains(seq){selected[count]=*seq;count+=1;}
+            // Fresh gaps before retransmission retries. Keep the existing
+            // report cadence and maximum size to bound control traffic.
+            for retry in [false,true]{
+                for (seq,at,requested) in &self.missing_video_packets{
+                    if *requested==retry&&now.saturating_duration_since(*at)>=grace&&count<NACK_REPORT_LIMIT&&!selected[..count].contains(seq){selected[count]=*seq;count+=1;}
+                }
             }
         }
         let nacks:Vec<_>=selected[..count].iter().map(|seq|rtcp::transport_feedbacks::transport_layer_nack::NackPair::new(*seq)).collect();
@@ -355,6 +359,7 @@ impl VideoReceiver {
         }
     }
 
+    pub(crate) fn keyframe_decoder_ready(&self)->bool{self.decoder.recovery_accepts(true)}
     pub(crate) fn request_keyframe(&self, peer: &mut RTCPeerConnection) {
         // A PLI needs both identifiers recorded when the remote video track was opened.
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
