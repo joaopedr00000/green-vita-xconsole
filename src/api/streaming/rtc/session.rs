@@ -151,7 +151,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             self.last_decoded_id=decoded;self.last_decoded_at=Some(now);self.stall_pli_sent=false;
         }else if let Some(at)=self.last_decoded_at{
             let elapsed=now.saturating_duration_since(at);
-            if elapsed>=Duration::from_secs(8){crate::diagnostics::step("video_watchdog","STALL_8S");self.close()?;self.connection_state=RTCPeerConnectionState::Closed;}
+            if elapsed>=Duration::from_secs(if self.home{8}else{20}){crate::diagnostics::step("video_watchdog",if self.home{"STALL_8S"}else{"STALL_20S"});self.close()?;self.connection_state=RTCPeerConnectionState::Closed;}
             else if elapsed>=Duration::from_secs(4) && !self.stall_pli_sent{keyframe_requested=true;self.stall_pli_sent=true;crate::diagnostics::step("video_watchdog","PLI_4S");}
         }
         // Home only: retry on confirmed post-startup stalls while awaiting IDR and
@@ -163,7 +163,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         // Cloud: retry only during a real post-startup stall with ongoing RTP
         // and a broken reference chain; preserve the global 500ms PLI cooldown.
         if !self.home&&self.connection_state==RTCPeerConnectionState::Connected&&self.video.received_packet{
-            let stalled=self.last_decoded_at.is_some_and(|at|now.saturating_duration_since(at)>=Duration::from_millis(500));
+            let stalled=self.last_decoded_at.is_none_or(|at|now.saturating_duration_since(at)>=Duration::from_millis(250));
             keyframe_requested|=crate::streaming::policy::home_keyframe_due(self.video.waiting_for_keyframe(),stalled,self.video.recent_rtp(now));
         }
         self.request_keyframe(keyframe_requested, now);
@@ -315,6 +315,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         let cooldown_elapsed = self.last_keyframe_request.is_none_or(|requested_at| {
             now.duration_since(requested_at) >= KEYFRAME_REQUEST_COOLDOWN
         });
+        // Do not invite a clean IDR while native recreation is still running.
+        // The waiting-for-IDR retry in pump reissues after preparation.
+        if !self.home && !self.video.keyframe_decoder_ready(){return;}
         if !requested || !cooldown_elapsed {
             return;
         }
