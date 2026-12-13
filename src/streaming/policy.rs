@@ -354,3 +354,44 @@ impl FuIntegrity{
          assert_eq!(home_b422_reorder_ms(32,1000,Some(50000),true,true),32);
      }
  }
+
+ 
+// B456: cloud congestion can precede any decoder backlog. A high RTT alone
+// must persist for the caller's 250 ms observation window.
+pub fn cloud_b456_pressure(backlog:bool,rtt:Option<u64>,jitter:u64)->u8{
+    if rtt.is_some_and(|v|v>=300_000)||jitter>=30_000{return 2;}
+    if rtt.is_some_and(|v|v>=100_000)||jitter>=10_000||(backlog&&(jitter>=4_000||rtt.is_some_and(|v|v>=60_000))){return 1;}
+    0
+}
+pub fn cloud_b456_reduce(current:u32,floor:u32,severe:bool)->u32{
+    (if severe{current/2}else{current.saturating_mul(4)/5}).max(floor).min(current)
+}
+// Only hold on a real missing packet. Do not grow the clean path or hold
+// hopeless repairs on a multi-second RTT; RTP still has bounded lookahead.
+pub fn cloud_b456_reorder_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,recovering:bool)->u64{
+    if !missing||recovering{return base;}
+    let Some(rtt)=rtt.filter(|v|*v<=100_000)else{return base;};
+    base.max((rtt/1_000).saturating_add(jitter/1_000).saturating_add(8).clamp(16,80))
+}
+#[cfg(test)]
+mod b456_tests{
+    use super::*;
+    #[test]fn cloud_pressure_without_backlog(){
+        assert_eq!(cloud_b456_pressure(false,Some(24_000),1_000),0);
+        assert_eq!(cloud_b456_pressure(false,Some(120_000),1_000),1);
+        assert_eq!(cloud_b456_pressure(false,Some(2_685_000),1_000),2);
+        assert_eq!(cloud_b456_pressure(true,None,5_000),1);
+    }
+    #[test]fn bounded_reduction(){
+        assert_eq!(cloud_b456_reduce(15_000_000,2_500_000,true),7_500_000);
+        assert_eq!(cloud_b456_reduce(3_000_000,2_500_000,true),2_500_000);
+        assert_eq!(cloud_b456_reduce(6_000_000,2_500_000,false),4_800_000);
+    }
+    #[test]fn hold_only_for_repairable_loss(){
+        assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(24_000),false,false),16);
+        assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(24_000),true,false),34);
+        assert_eq!(cloud_b456_reorder_ms(16,20_000,Some(90_000),true,false),80);
+        assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(300_000),true,false),16);
+        assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(24_000),true,true),16);
+    }
+}
