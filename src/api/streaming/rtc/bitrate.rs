@@ -13,16 +13,16 @@ fn read_hint(profile:StreamProfile)->u32{
     if cfg!(test){return 0;}
     std::fs::read_to_string(hint_path(profile)).ok().and_then(|s|s.trim().parse::<u32>().ok()).unwrap_or(0)
 }
-const WINDOW: Duration = Duration::from_secs(3);
+const WINDOW: Duration = Duration::from_secs(1);
 const FEEDBACK_INTERVAL: Duration = Duration::from_secs(5);
-const CLEAN_INCREASE_INTERVAL: Duration = Duration::from_secs(20);
+const CLEAN_INCREASE_INTERVAL: Duration = Duration::from_secs(30);
 const CLEAN_INCREASE_STEP_BPS: u32 = 1_000_000;
 
 pub(crate) struct AdaptiveBitrate {
     home:bool,
     home_pressure:bool,
     home_pressure_since:Option<Instant>,
-    cloud_pressure_since:Option<Instant>,cloud_pressure:bool,
+    cloud_pressure_since:Option<Instant>,cloud_pressure:bool,cloud_severe:bool,
     target_bps: u32,
     profile: StreamProfile,
     window_started: Instant,
@@ -51,11 +51,13 @@ impl AdaptiveBitrate {
     }
     pub(crate) fn observe_cloud_pressure(&mut self,now:Instant,backlog:bool,rtt:Option<u64>,jitter:u64){
         if self.home{return;}
-        // Require sustained simultaneous queue and network pressure; no cap
-        // on clean sessions, and isolated RTT spikes alone do not reduce rate.
-        if crate::streaming::policy::integrity_cloud_pressure(backlog,rtt,jitter){
+        let severity=crate::streaming::policy::cloud_b456_pressure(backlog,rtt,jitter);
+        if severity>0{
             let start=*self.cloud_pressure_since.get_or_insert(now);
-            if now.saturating_duration_since(start)>=Duration::from_millis(250){self.cloud_pressure=true;}
+            if now.saturating_duration_since(start)>=Duration::from_millis(250){
+                self.cloud_pressure=true;
+                self.cloud_severe|=severity==2;
+            }
         }else{self.cloud_pressure_since=None;}
     }
     fn with_profile(profile: StreamProfile) -> Self {Self::with_session_profile(profile,false)}
@@ -64,7 +66,7 @@ impl AdaptiveBitrate {
         let saved_hint=if home{0}else{read_hint(profile)};
         let initial=if home{crate::streaming::policy::home_initial_bps(profile.starting_bitrate(),profile.bitrate_cap())}else{crate::streaming::policy::bounded_link_hint(profile.starting_bitrate(),profile.bitrate_cap(),saved_hint)};
         Self {
-            home,home_pressure:false,home_pressure_since:None,cloud_pressure_since:None,cloud_pressure:false,
+            home,home_pressure:false,home_pressure_since:None,cloud_pressure_since:None,cloud_pressure:false,cloud_severe:false,
             target_bps: if home{initial}else{initial.clamp(MIN_BPS, profile.bitrate_cap())},
             profile,
             window_started: now,
@@ -92,7 +94,7 @@ impl AdaptiveBitrate {
     /// Called from the RTC worker at frame/packet cadence, never from the UI.
     /// Returns feedback only periodically or after a meaningful congestion change.
     pub(crate) fn sample(&mut self, now: Instant) -> Option<u32> {
-        if self.packets == 0 {
+        if self.packets == 0 && (self.home || self.last_feedback.is_none()) {
             return None;
         }
         let mut changed = false;
@@ -109,10 +111,11 @@ impl AdaptiveBitrate {
         }else if now.duration_since(self.window_started) >= WINDOW {
             // Multiple bad frames in a short window are stronger evidence than
             // one lost packet, which NACK may already be repairing.
-            if self.damaged_frames >= 2 || self.cloud_pressure {
-                let reduced = (self.target_bps * 4 / 5).max(MIN_BPS);
+            let severe=self.cloud_severe||self.damaged_frames>=6||self.packets==0;
+            if self.damaged_frames >= 2 || self.cloud_pressure || severe {
+                let reduced = crate::streaming::policy::cloud_b456_reduce(self.target_bps,MIN_BPS,severe);
                 changed = reduced != self.target_bps;
-                if changed&&self.cloud_pressure{crate::diagnostics::step("b394_integrity_bitrate","SUSTAINED_QUEUE_NETWORK_PRESSURE_REDUCE");}
+                if changed{crate::diagnostics::step("b456_bitrate",if severe{"SEVERE_REDUCE"}else{"PRESSURE_REDUCE"});}
                 self.target_bps = reduced;
                 self.last_increase = now;
             } else if self.damaged_frames == 0
@@ -124,7 +127,7 @@ impl AdaptiveBitrate {
             }
             self.packets = 0;
             self.damaged_frames = 0;
-            self.cloud_pressure=false;
+            self.cloud_pressure=false;self.cloud_severe=false;
             self.window_started = now;
         }
         if changed || self.last_feedback.is_none_or(|last|
@@ -144,7 +147,7 @@ impl AdaptiveBitrate {
 impl Drop for AdaptiveBitrate{
     fn drop(&mut self){
         if cfg!(test) || self.home || self.peak_healthy==0{return;}
-        let hint=crate::streaming::policy::bounded_link_hint(self.profile.starting_bitrate(),self.profile.bitrate_cap(),self.peak_healthy.saturating_add(500_000).max(self.saved_hint));
+        let hint=crate::streaming::policy::bounded_link_hint(self.profile.starting_bitrate(),self.profile.bitrate_cap(),self.peak_healthy.saturating_add(500_000));
         let _=std::fs::write(hint_path(self.profile),hint.to_string());
     }
 }
