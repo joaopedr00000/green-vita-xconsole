@@ -344,7 +344,8 @@ impl HwVideoDecoder {
         let floor30=super::timing::b426_recovery_30_floor(old,period,self.seq,queued,age,idr);
         let wait30=floor30.saturating_sub(elapsed);
         if wait30<base{self.b426_cloud_count=self.b426_cloud_count.saturating_add(1);self.b426_cloud_saved=self.b426_cloud_saved.saturating_add(base-wait30);}
-        let wait=super::timing::rc_floor(super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr),period,self.seq,queued,age,idr,false,self.rc_active(),Some(self.period_us)).saturating_sub(elapsed);
+        let base_floor=super::timing::rc_floor(super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr),period,self.seq,queued,age,idr,false,self.rc_active(),Some(self.period_us));
+        let wait=crate::streaming::policy::b458_floor(base_floor,crate::streaming::policy::b458_arm(),internal::low_delay_active(),self.pending.len(),self.seq,period,Some(self.period_us),queued,age,idr).saturating_sub(elapsed);
         if wait<wait30{self.b429_cloud_count=self.b429_cloud_count.saturating_add(1);self.b429_cloud_saved=self.b429_cloud_saved.saturating_add(wait30-wait);}
         wait
     }
@@ -357,7 +358,8 @@ impl HwVideoDecoder {
         let floor30=super::timing::b426_recovery_30_floor(old,period,self.seq,queued,age,idr);
         let wait30=floor30.saturating_sub(elapsed);
         if wait30<old_wait{self.b426_home_count=self.b426_home_count.saturating_add(1);self.b426_home_saved=self.b426_home_saved.saturating_add(old_wait-wait30);}
-        let wait=super::timing::rc_floor(super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr),period,self.seq,queued,age,idr,true,self.rc_active(),raw).saturating_sub(elapsed);
+        let base_floor=super::timing::rc_floor(super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr),period,self.seq,queued,age,idr,true,self.rc_active(),raw);
+        let wait=crate::streaming::policy::b458_floor(base_floor,crate::streaming::policy::b458_arm(),internal::low_delay_active(),self.pending.len(),self.seq,period,raw,queued,age,idr).saturating_sub(elapsed);
         if wait<wait30{self.b429_home_count=self.b429_home_count.saturating_add(1);self.b429_home_saved=self.b429_home_saved.saturating_add(wait30-wait);}
         if wait<base{self.home_accelerated=self.home_accelerated.saturating_add(1);self.home_saved_us=self.home_saved_us.saturating_add(base-wait);}
         wait

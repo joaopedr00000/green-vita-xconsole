@@ -68,6 +68,11 @@ pub async fn run(mut app: App) -> Result<()> {
     // All video, input, audio and backend work still runs on every loop.
     let mut overlay_cache:Option<(Instant,(bool,u8,u8,crate::settings::Locale))>=None;
     let mut last_present=Instant::now();
+    // Lab starts automatically once a live source cadence is available.
+    let lab_enabled=!std::path::Path::new("ux0:data/green-vita/b458-lab-off").exists();
+    let mut lab_start:Option<Instant>=None;
+    let mut lab_arm:Option<u8>=None;
+    let mut lab_done=false;
 
     loop {
         let loop_started_at = Instant::now();
@@ -256,6 +261,19 @@ pub async fn run(mut app: App) -> Result<()> {
             relay_back_as_view,
         );
 
+        // B458: present a ready NV12 frame before the potentially slow app tick.
+        // The old cached geometry must belong to the same active session.
+        // Preserve event/menu/hold handling and native input servicing.
+        if crate::streaming::policy::b458_render(crate::streaming::policy::b458_arm())
+            && !vita_ime_active && !app.menu.open && hold_progress.is_none() && egui_events.is_empty()
+            && matches!(&app.state,AppState::Streaming(s) if !s.paused && s.hint_started_at.elapsed()>=Duration::from_secs(3))
+            && overlay_cache.as_ref().is_some_and(|(at,k)| *k==(app.settings.show_stream_debug_info,app.settings.hud_page,app.settings.hud_opacity,app.settings.locale) && crate::streaming::policy::reuse_overlay(at.elapsed().as_millis() as u64))
+            && app.state.streaming().is_some_and(|s|audio_session_output.as_ref().is_some_and(|o|std::sync::Arc::ptr_eq(o,&s.direct_video_output())))
+            && surface.try_sync_ready_video_frame()? {
+                surface.draw_scene(true)?;
+                surface.paint_egui(&egui::TexturesDelta::default())?;
+                last_present=Instant::now();
+        }
         app.tick().await?;
         app.tick_update();
         let update_ready_draw=app.update_idle()&&app.updater.report().phase==crate::updates::Phase::Ready&&!app.updater.cancelled();
@@ -268,7 +286,7 @@ pub async fn run(mut app: App) -> Result<()> {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a,b),
             (None,None) => true, _ => false,
         };
-        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark(); }
+        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark(); lab_start=None;lab_arm=None;lab_done=false;crate::streaming::policy::b458_set_arm(if lab_enabled{0}else{3}); }
         audio_session_output = output;
         let native_config = match &app.state {
             AppState::Streaming(s) if !s.paused => s.native_config(&app.settings),
@@ -328,8 +346,26 @@ pub async fn run(mut app: App) -> Result<()> {
         };
         let mode=crate::settings::latency_mode();
         let bench_active=matches!(&app.state,AppState::Streaming(s) if !s.paused);
-        surface.benchmark_tick(bench_active,mode,app.settings.stream_profile as u8);
         let source_fps=app.state.streaming().and_then(|s|s.hud.as_ref()).filter(|h|h.at.elapsed()<Duration::from_secs(3)).and_then(|h|h.source_fps);
+        if lab_enabled && bench_active && !lab_done {
+            if lab_start.is_some() || source_fps.is_some_and(|f|(24.0..=35.0).contains(&f)||(50.0..=65.0).contains(&f)){
+                let start=*lab_start.get_or_insert_with(Instant::now);
+                let secs=start.elapsed().as_secs();
+                let arm=crate::streaming::policy::b458_phase(secs);
+                if lab_arm!=Some(arm){
+                    surface.reset_benchmark();
+                    crate::streaming::policy::b458_set_arm(arm);
+                    lab_arm=Some(arm);
+                    crate::diagnostics::step("b458_lab_phase",crate::streaming::policy::b458_arm_name(arm));
+                }
+                if secs>=300{lab_done=true;crate::diagnostics::step("b458_lab","COMPLETE_COMBINED_REMAINS_ACTIVE");}
+            }
+        }else if !bench_active && lab_start.is_some() && !lab_done{
+            // A pause invalidates a timed arm rather than mixing paused seconds.
+            lab_start=None;lab_arm=None;surface.reset_benchmark();crate::streaming::policy::b458_set_arm(0);
+            crate::diagnostics::step("b458_lab","PAUSED_RESTART_ON_RESUME");
+        }
+        surface.benchmark_tick(bench_active && (!lab_enabled||lab_start.is_some()),mode,app.settings.stream_profile as u8);
         let live_pacing=mode!=0 && cacheable && matches!(&app.state,AppState::Streaming(s) if !s.paused);
         let gap=crate::streaming::policy::early_wake_gap_us(mode,source_fps).map(Duration::from_micros);
         // Near a presentation opportunity, give an in-flight decode a bounded

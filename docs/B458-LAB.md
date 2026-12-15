@@ -1,0 +1,6 @@
+# B458 — five-minute live lab
+Based on B457; native mode 2, internal Mode80, NV12, triple textures, PTS verification and Hybrid Pull are unchanged.
+Automatic phases after source FPS is available: 0–75s baseline; 75–150s early NV12 claim before app tick; 150–225s backlog-only pace relaxation; 225–300s combined. Each uses the original 10s warmup + 60s measurement. A cadence transition restarts the original benchmark, so an arm may not produce a completed report. Pause restarts unfinished lab. Combined remains after 300s, not an automatically selected winner.
+Early claim only uses cached noninteractive UI, same session and owned completed texture. No raw framebuffer flip or removal of overlays. Recovery only if native low delay accepted, no pending PTS, warm decoder, known cadence, late AU with newer work; no dropping compressed references. Existing network recovery and pull policy remain.
+Logs: ux0:data/green-vita/diagnostics-sessions/. Compare b458_arm and b458_present_gap. Gap diagnostics report stage times of the following frame, not proof of stall cause.
+Create b458-lab-off in ux0:data/green-vita to use combined immediately; b457-low-delay-off remains supported. Keep identical game and bitrate and avoid pauses or cadence changes. No network impairment is injected.

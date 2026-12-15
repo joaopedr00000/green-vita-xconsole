@@ -395,3 +395,24 @@ mod b456_tests{
         assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(24_000),true,true),16);
     }
 }
+
+// B458: four independent 75-second arms. Baseline=0, render=1,
+// recovery=2, combined=3. On a normal non-lab session use combined.
+use std::sync::atomic::{AtomicU8,Ordering};
+static B458_ARM:AtomicU8=AtomicU8::new(3);
+pub fn b458_arm()->u8{B458_ARM.load(Ordering::Relaxed)}
+pub fn b458_set_arm(arm:u8){B458_ARM.store(arm.min(3),Ordering::Relaxed);}
+pub fn b458_phase(seconds:u64)->u8{(seconds/75).min(3) as u8}
+pub fn b458_render(arm:u8)->bool{arm&1!=0}
+pub fn b458_recovery(arm:u8)->bool{arm&2!=0}
+pub fn b458_arm_name(arm:u8)->&'static str{match arm{0=>"B457_BASELINE",1=>"EARLY_NV12_CLAIM",2=>"BACKLOG_RECOVERY",_=>"COMBINED"}}
+// Only accelerate actual backlog after verified native low-delay activation.
+// No reordering, fake frames, speculative resets or compressed AU drops.
+pub fn b458_floor(base:u64,arm:u8,active:bool,pending:usize,seq:u64,period:u64,raw:Option<u64>,queued:usize,age:u64,idr:bool)->u64{
+ if !b458_recovery(arm)||!active||pending!=0||seq<32||queued==0||age<period||idr{return base;}
+ match (period,raw){(16667,Some(13000..=20000))=>base.min(12000),(33333,Some(27000..=40000))=>base.min(15000),_=>base}
+}
+#[cfg(test)]mod b458_tests{use super::*;
+ #[test]fn phases(){for (s,a) in [(0,0),(74,0),(75,1),(149,1),(150,2),(224,2),(225,3),(300,3)]{assert_eq!(b458_phase(s),a);}}
+ #[test]fn backlog_only(){let f=|arm,active,pending,seq,queued,age,idr|b458_floor(25000,arm,active,pending,seq,33333,Some(33333),queued,age,idr);assert_eq!(f(3,true,0,32,1,33333,false),15000);for (a,b,c,d,e,g,h) in [(0,true,0,32,1,33333,false),(3,false,0,32,1,33333,false),(3,true,1,32,1,33333,false),(3,true,0,31,1,33333,false),(3,true,0,32,0,33333,false),(3,true,0,32,1,33332,false),(3,true,0,32,1,33333,true)]{assert_eq!(f(a,b,c,d,e,g,h),25000);}assert_eq!(b458_floor(10000,3,true,0,40,16667,Some(16667),2,40000,false),10000);assert_eq!(b458_floor(25000,3,true,0,40,33333,None,2,40000,false),25000);}
+}
