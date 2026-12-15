@@ -48,7 +48,9 @@ impl AvcdecLibrary {
         let result=(||->Result<Option<internal::CodecMemory>>{
             if internal::enabled(){
                 internal::configure()?;
-                Ok(Some(internal::init_internal(init_info)?))
+                let memory=internal::init_internal(init_info)?;
+                internal::apply_low_delay(); // library initialized; no decoder handle yet
+                Ok(Some(memory))
             }else{
                 let ret=unsafe{sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC,&init_info)};
                 if ret<0{bail!("sceVideodecInitLibrary failed: {ret:#x}");}
@@ -64,6 +66,7 @@ impl AvcdecLibrary {
 
 impl Drop for AvcdecLibrary {
     fn drop(&mut self) {
+        internal::clear_low_delay();
         unsafe {
             if !internal::poisoned(){internal::lifecycle("term_library",sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC));}
             drop(self.codec_memory.take());
@@ -319,7 +322,7 @@ struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u6
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
-        crate::diagnostics::step("lab_decoder",if internal::enabled(){"INTERNAL_MODE80_B451_RC2"}else{"PUBLIC_B406"});
+        crate::diagnostics::step("lab_decoder",if internal::enabled(){if internal::low_delay_active(){"INTERNAL_MODE80_B457_LOW_DELAY"}else{"INTERNAL_MODE80_B451_RC2"}}else{"PUBLIC_B406"});
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
         crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();

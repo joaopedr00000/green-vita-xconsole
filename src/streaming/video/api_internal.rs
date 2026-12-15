@@ -4,6 +4,34 @@ use anyhow::{Result,ensure};
 use std::{ffi::c_void,sync::{OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}},time::Instant};
 use vitasdk_sys::*;
 const PUBLIC_MARKER:&str="ux0:data/green-vita/b438-public-decoder";
+// B457: optional native low delay on the existing internal Mode80 backend.
+// Marker restores the exact B456 initialization path on next launch.
+const LOW_DELAY_OFF:&str="ux0:data/green-vita/b457-low-delay-off";
+static LOW_DELAY_REQUESTED:OnceLock<bool>=OnceLock::new();
+static LOW_DELAY_ACTIVE:AtomicBool=AtomicBool::new(false);
+fn low_delay_requested()->bool{*LOW_DELAY_REQUESTED.get_or_init(||!std::path::Path::new(LOW_DELAY_OFF).exists())}
+pub(super) fn low_delay_active()->bool{LOW_DELAY_ACTIVE.load(Ordering::Acquire)}
+pub(super) fn clear_low_delay(){LOW_DELAY_ACTIVE.store(false,Ordering::Release);}
+#[link(name="SceVideodecLowDelay_stub",kind="static")]
+unsafe extern "C"{
+ fn sceVideodecSetConfig_ld(codec:SceVideodecType,mode:i32)->i32;
+ fn sceAvcdecSetLowDelayModeNongameapp_ld(codec:SceVideodecType,mode:i32)->i32;
+}
+// Explicit public config mirrors upstream's proven ordering. Internal config2
+// and mode80 remain mandatory; a rejected optional call never aborts init.
+fn prepare_low_delay(){
+ clear_low_delay();
+ if !low_delay_requested(){crate::diagnostics::step("b457_low_delay","DISABLED_BY_MARKER");return;}
+ let rc=unsafe{sceVideodecSetConfig_ld(SCE_VIDEODEC_TYPE_HW_AVCDEC,2)};
+ crate::diagnostics::internal_api_event("low_delay_public_config2",rc,0);
+}
+pub(super) fn apply_low_delay(){
+ if !low_delay_requested(){return;}
+ let rc=unsafe{sceAvcdecSetLowDelayModeNongameapp_ld(SCE_VIDEODEC_TYPE_HW_AVCDEC,2)};
+ crate::diagnostics::internal_api_event("low_delay_mode2",rc,0);
+ LOW_DELAY_ACTIVE.store(rc==0,Ordering::Release);
+ crate::diagnostics::step("b457_low_delay",if rc==0{"MODE2_ACCEPTED_INTERNAL_MODE80"}else{"MODE2_REJECTED_BASELINE"});
+}
 static INTERNAL:OnceLock<bool>=OnceLock::new();
 static BUSY:AtomicBool=AtomicBool::new(false);
 static POISONED:AtomicBool=AtomicBool::new(false);
@@ -54,6 +82,7 @@ pub(super) fn report(){let n=SUBMIT_N.swap(0,Ordering::Relaxed);let u=SUBMIT_US.
  }
 
 pub(super) fn configure()->Result<()>{
+ prepare_low_delay();
  unsafe{
  let r=sceVideodecSetConfigInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC,2);crate::diagnostics::internal_api_event("config2",r,0);ensure!(r>=0,"SetConfigInternal: {r:#x}");
  let r=sceAvcdecSetDecodeMode(SCE_VIDEODEC_TYPE_HW_AVCDEC,0x80);crate::diagnostics::internal_api_event("mode80",r,0);ensure!(r>=0,"SetDecodeMode: {r:#x}");
