@@ -1,0 +1,56 @@
+name: GreenVita upstream 0.5.46 - B456 comparison
+on:
+  push:
+    branches: [compare-michalkrol-v0546-b456]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upstream-v0546-comparison
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: comparison-source
+      - uses: actions/checkout@v4
+        with:
+          repository: michalkrol/green-vita
+          ref: af9e4f004a7de5d96f2ef3d4dc18d57aaafff640
+          submodules: recursive
+          persist-credentials: false
+          path: upstream
+      - name: Apply pinned instrumentation
+        run: |
+          python3 comparison-source/comparison/apply_upstream.py upstream
+          rustc --edition=2024 --test upstream/src/streaming/video/comparison.rs -o /tmp/comparison-tests
+          /tmp/comparison-tests
+      - name: Build original upstream with additional logging
+        working-directory: upstream
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+          GIT_SHA: "af9e4f0-compare"
+        run: |
+          export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cargo vita build vpk --release
+          python3 - <<'PY'
+          import zipfile, shutil
+          from pathlib import Path
+          p=Path("target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk")
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert "sce_sys/param.sfo" in z.namelist()
+              assert b"GREENVITA\0" in z.read("sce_sys/param.sfo")
+              assert len(z.read("eboot.bin")) > 100000
+          shutil.copyfile(p,"../green-vita-v0546-comparison.vpk")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GreenVita-v0546-B456-comparison
+          path: green-vita-v0546-comparison.vpk
+          if-no-files-found: error
+          retention-days: 14
