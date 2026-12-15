@@ -130,7 +130,15 @@ pub(crate) fn initialize() {
             let epoch=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
             let header=format!("GreenVita {} | build {} | engine=MODERN | profile=B406_AUD_MIN2048_CDRAM_544 | binary_commit={} | UTC epoch_ms {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch);
             let open=|session|archive::Archive::open(&dir,epoch,session,crate::experimental::build_id(),&header);
+            // Startup retention also runs when no new stream is started.
+            // All deletion stays on the diagnostic writer, never the renderer.
+            let retention_ok=archive::prune(&dir,"session","",epoch).is_ok();
             let mut boot=open(0).ok();
+            if let Some(a)=boot.as_mut(){
+                let status=if retention_ok{"7D_KEEP10_STARTUP_OK"}else{"STARTUP_PRUNE_FAILED"};
+                let _=a.record("log_retention",status,&format!("log_retention: {status}"));
+                let _=a.flush();
+            }
             let mut active:Option<archive::Archive>=None;
             let mut sequence=0u64;
             while let Ok(first)=rx.recv(){

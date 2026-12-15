@@ -1,6 +1,12 @@
 //! B383 session archive; all filesystem operations are on the diagnostic writer.
 use std::{fs::{self,File,OpenOptions},io::{self,Write},path::{Path,PathBuf}};
 const KEEP:usize=10;
+const RETENTION_MS:u128=7*24*60*60*1000;
+const MIN_VALID_EPOCH:u128=1_577_836_800_000; // 2020-01-01, guard unset RTC
+fn expired(stem:&str,now:u128)->bool{
+    let Some(epoch)=stem.split('-').nth(1).and_then(|s|s.parse::<u128>().ok())else{return false;};
+    now>=MIN_VALID_EPOCH && epoch>=MIN_VALID_EPOCH && now.checked_sub(epoch).is_some_and(|age|age>=RETENTION_MS)
+}
 const MAX_BYTES:u64=8*1024*1024;
 fn number(s:&str)->bool{!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())}
 fn valid_stem(s:&str,kind:&str)->bool{
@@ -8,18 +14,21 @@ fn valid_stem(s:&str,kind:&str)->bool{
  if p.len()!=5||p[0]!=kind{return false;}
  p[1].len()==20&&number(p[1])&&p[2].strip_prefix('s').is_some_and(|v|v.len()==6&&number(v))&&p[3].strip_prefix('b').is_some_and(number)&&p[4].strip_prefix('r').is_some_and(|v|v.len()==3&&number(v))
 }
-pub(crate) fn prune(dir:&Path,kind:&str,active:&str)->io::Result<()>{
+pub(crate) fn prune(dir:&Path,kind:&str,active:&str,now:u128)->io::Result<()>{
  let mut stems=Vec::new();
  for entry in fs::read_dir(dir)?{
   let entry=entry?;if !entry.file_type()?.is_file(){continue;}
   let name=entry.file_name();let Some(name)=name.to_str()else{continue;};
-  let Some(stem)=name.strip_suffix(".txt")else{continue;};
+  let Some(stem)=name.strip_suffix(".benchmark.txt").or_else(||name.strip_suffix(".txt"))else{continue;};
   if valid_stem(stem,kind){stems.push(stem.to_owned());}
  }
  stems.sort_unstable();
- // Keep the active session even with a bad system clock. Never follow links.
- let mut keep=vec![active.to_owned()];
- for stem in stems.iter().rev(){if stem!=active&&keep.len()<KEEP{keep.push(stem.clone());}}
+ stems.dedup();
+ // Count archive pairs once, preserve the active stem regardless of RTC.
+ // Old or orphaned benchmark files follow exactly the same retention rule.
+ let mut keep=Vec::with_capacity(KEEP);
+ if !active.is_empty(){keep.push(active.to_owned());}
+ for stem in stems.iter().rev(){if stem!=active&&!expired(stem,now)&&keep.len()<KEEP{keep.push(stem.clone());}}
  for stem in stems{if keep.contains(&stem){continue;}
   for suffix in [".benchmark.txt",".txt"]{
    let path=dir.join(format!("{stem}{suffix}"));
@@ -56,7 +65,7 @@ impl Archive{
    let stem=format!("{kind}-{epoch:020}-s{session:06}-b{build}-r{retry:03}");
    let path=dir.join(format!("{stem}.txt"));
    match OpenOptions::new().write(true).create_new(true).open(&path){
-    Ok(mut file)=>{writeln!(file,"{header} | archive={stem}")?;file.flush()?;let _=prune(dir,kind,&stem);return Ok(Self{session,stem,path,file,header:header.to_owned(),bytes:header.len() as u64+64,limited:false,totals:Totals::default()});}
+    Ok(mut file)=>{writeln!(file,"{header} | archive={stem}")?;file.flush()?;if let Err(e)=prune(dir,kind,&stem,epoch){eprintln!("diagnostic retention: {e}");}return Ok(Self{session,stem,path,file,header:header.to_owned(),bytes:header.len() as u64+64,limited:false,totals:Totals::default()});}
     Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e)
    }
   }
@@ -87,6 +96,24 @@ impl Archive{
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn age_retention_and_orphans(){
+  let dir=std::env::temp_dir().join(format!("gv-retention-age-{}",std::process::id()));fs::create_dir(&dir).unwrap();
+  let now=1_800_000_000_000u128;
+  let stem=|epoch:u128,n:u64|format!("session-{epoch:020}-s{n:06}-b461-r000");
+  let old=stem(now-RETENTION_MS,1);let fresh=stem(now-1000,2);let active=stem(now-RETENTION_MS-1,3);let orphan=stem(now-RETENTION_MS,4);
+  for s in [&old,&fresh,&active]{for ext in [".txt",".benchmark.txt"]{fs::write(dir.join(format!("{s}{ext}")),"test").unwrap();}}
+  fs::write(dir.join(format!("{orphan}.benchmark.txt")),"orphan").unwrap();
+  fs::write(dir.join("b461-offline-lab.csv"),"preserve").unwrap();
+  fs::write(dir.join("settings.json"),"preserve").unwrap();
+  let future=stem(now+1000,5);fs::write(dir.join(format!("{future}.txt")),"future").unwrap();
+  prune(&dir,"session",&active,now).unwrap();
+  for s in [&old,&orphan]{assert!(!dir.join(format!("{s}.benchmark.txt")).exists());}
+  assert!(!dir.join(format!("{old}.txt")).exists());
+  for s in [&fresh,&active,&future]{assert!(dir.join(format!("{s}.txt")).exists());}
+  assert!(dir.join("settings.json").exists());assert!(dir.join("b461-offline-lab.csv").exists());
+  assert!(!expired(&old,0));assert!(!expired(&future,now));
+  fs::remove_dir_all(dir).unwrap();
+ }
  #[test]fn sessions_benchmarks_and_retention(){
   let dir=std::env::temp_dir().join(format!("gv-archive-{}",std::process::id()));fs::create_dir(&dir).unwrap();
   fs::write(dir.join("settings.json"),"keep").unwrap();fs::write(dir.join("connection-status-b382.txt"),"old").unwrap();

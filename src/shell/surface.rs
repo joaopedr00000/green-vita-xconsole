@@ -97,10 +97,7 @@ impl VitaSurface {
     pub fn reset_benchmark(&mut self){self.benchmark.reset();}
 
     fn ensure_direct_video_output(&mut self, streaming: &StreamingSession) -> Result<()> {
-        self.attach_direct_video_output(streaming.direct_video_output())
-    }
-
-    pub(super) fn attach_direct_video_output(&mut self,output:Arc<DirectVideoOutput>)->Result<()> {
+        let output = streaming.direct_video_output();
         let output_is_current = self
             .direct_video_output
             .as_ref()
@@ -180,7 +177,7 @@ impl VitaSurface {
         Ok((textures,targets))
     }
 
-    pub(super) fn detach_direct_video_output(&mut self) {
+    fn detach_direct_video_output(&mut self) {
         if let Some(output) = self.direct_video_output.take() {
             output.clear_targets();
         }
@@ -192,19 +189,6 @@ impl VitaSurface {
         self.last_video_present=None;
         self.benchmark.reset();
         self.direct_frame=false;
-    }
-
-    // Offline only: same NV12 texture ownership, SDL/GXM draw and present.
-    // Timestamp origin is the actual worker enqueue, not the fixture schedule.
-    pub(super) fn offline_present(&mut self,progress:u32)->Result<Option<(Instant,Instant,u64,u64,u64,bool)>>{
-        if !self.try_sync_ready_video_frame()?{return Ok(None);}
-        let (decoded,enqueued,claimed,stages)=self.pending_display_timestamps.expect("accepted lab frame");
-        self.draw_scene(true)?;
-        self.canvas.set_draw_color(sdl2::pixels::Color::RGB(22,190,145));
-        self.canvas.fill_rect(sdl2::rect::Rect::new(0,540,progress.clamp(1,960),4)).map_err(anyhow::Error::msg)?;
-        self.paint_egui(&egui::TexturesDelta::default())?;
-        let done=Instant::now();
-        Ok(Some((done,enqueued,claimed.saturating_duration_since(decoded).as_micros() as u64,stages.decoder_age_us,stages.queue_us,stages.verified)))
     }
 
     pub fn draw_scene(&mut self, show_video: bool) -> Result<()> {
