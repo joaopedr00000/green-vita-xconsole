@@ -68,6 +68,12 @@ pub async fn run(mut app: App) -> Result<()> {
     // All video, input, audio and backend work still runs on every loop.
     let mut overlay_cache:Option<(Instant,(bool,u8,u8,crate::settings::Locale))>=None;
     let mut last_present=Instant::now();
+    let sched_enabled=!std::path::Path::new("ux0:data/green-vita/b462-scheduling-lab-off").exists();
+    let mut sched_start:Option<Instant>=None;
+    let mut sched_phase:Option<u8>=None;
+    let mut sched_finished=false;
+    let mut render_priority=crate::scheduling::RenderPriority::new();
+    render_priority.update();
 
     loop {
         let loop_started_at = Instant::now();
@@ -280,7 +286,10 @@ pub async fn run(mut app: App) -> Result<()> {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a,b),
             (None,None) => true, _ => false,
         };
-        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark(); }
+        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark();
+            sched_start=None;sched_phase=None;sched_finished=false;
+            crate::scheduling::set_arm(0);render_priority.update();
+        }
         audio_session_output = output;
         let native_config = match &app.state {
             AppState::Streaming(s) if !s.paused => s.native_config(&app.settings),
@@ -340,8 +349,27 @@ pub async fn run(mut app: App) -> Result<()> {
         };
         let mode=crate::settings::latency_mode();
         let bench_active=matches!(&app.state,AppState::Streaming(s) if !s.paused);
-        surface.benchmark_tick(bench_active,mode,app.settings.stream_profile as u8);
         let source_fps=app.state.streaming().and_then(|s|s.hud.as_ref()).filter(|h|h.at.elapsed()<Duration::from_secs(3)).and_then(|h|h.source_fps);
+        if sched_enabled&&!sched_finished{
+            if bench_active&&(sched_start.is_some()||source_fps.is_some_and(|f|(24.0..=35.0).contains(&f)||(50.0..=65.0).contains(&f))){
+                let start=*sched_start.get_or_insert_with(Instant::now);
+                let phase=crate::scheduling::phase(start.elapsed().as_secs());
+                if phase!=sched_phase{
+                    surface.reset_benchmark();
+                    sched_phase=phase;
+                    crate::scheduling::set_arm(phase.unwrap_or(0));
+                    render_priority.update();
+                    if let Some(a)=phase{crate::diagnostics::step("b462_lab_phase",crate::scheduling::name(a));}
+                    else{sched_finished=true;crate::diagnostics::step("b462_lab","COMPLETE_RC3_BASELINE_RESTORED");}
+                }
+            }else if !bench_active&&sched_start.is_some(){
+                // A pause invalidates this run; do not silently mix profiles.
+                sched_finished=true;crate::scheduling::set_arm(0);render_priority.update();
+                surface.reset_benchmark();
+                crate::diagnostics::step("b462_lab","PAUSED_ABORT_BASELINE_RESTORED");
+            }
+        }
+        surface.benchmark_tick(bench_active,mode,app.settings.stream_profile as u8);
         let live_pacing=mode!=0 && cacheable && matches!(&app.state,AppState::Streaming(s) if !s.paused);
         let gap=crate::streaming::policy::early_wake_gap_us(mode,source_fps).map(Duration::from_micros);
         // Near a presentation opportunity, give an in-flight decode a bounded

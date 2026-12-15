@@ -9,6 +9,7 @@ mod i18n;
 mod input;
 mod native_input;
 mod experimental;
+mod scheduling;
 mod jobs;
 mod safe_memory;
 mod settings;

@@ -44,6 +44,7 @@ impl StreamingSession {
     ) -> Result<Self> {
         let is_console_attempt = stream.is_console;
         crate::diagnostics::begin_comparison_session();
+        crate::scheduling::set_path(kind==StreamKind::Home);
         let backend = match PlaybackBackend::start_xbox(stream){Ok(v)=>v,Err(e)=>{crate::diagnostics::end_comparison_session();return Err(e);}};
         let return_target = match kind {
             StreamKind::Cloud => StreamReturnTarget::Titles(return_selected),

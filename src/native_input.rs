@@ -90,6 +90,7 @@ pub fn telemetry()->String{
 }
 fn run(){
     crate::experimental::pin_input();
+    let mut sched_seen=255u8;
     let mut cache=HardwareCache::default();let mut generation_seen=u64::MAX;
     let mut previous_poll:Option<Instant>=None;let mut previous_timestamp=None;
     let mut fast_until=Instant::now();
@@ -97,6 +98,7 @@ fn run(){
         let Ok(mut s)=STATE.lock() else{return;};
         while s.config.is_none(){let Ok(waited)=WAKE.wait(s) else{return;};s=waited;}
         let config=s.config.expect("active config");let generation=s.generation;drop(s);
+        crate::scheduling::worker_update(false,&mut sched_seen);
         if generation_seen!=generation {cache=HardwareCache::default();previous_poll=None;previous_timestamp=None;generation_seen=generation;fast_until=Instant::now();}
         let started=Instant::now();
         if let Some(old)=previous_poll {let us=started.saturating_duration_since(old).as_micros() as u64;INTERVAL_SUM.fetch_add(us,Ordering::Relaxed);INTERVAL_COUNT.fetch_add(1,Ordering::Relaxed);INTERVAL_MAX.fetch_max(us,Ordering::Relaxed);}

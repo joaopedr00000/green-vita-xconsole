@@ -253,9 +253,11 @@ impl Playback{
 }
 fn run(device:Device,decoder:NativeOpusDecoder,control:Receiver<Control>){
     crate::experimental::pin_audio();
+    let mut sched_seen=255u8;
     let mut playback=Playback::new(device,decoder);
     let mut source=crossbeam_channel::never::<AudioPacket>();
     loop{
+        crate::scheduling::worker_update(true,&mut sched_seen);
         select_biased!{
             recv(control)->command=>match command{
                 Ok(Control::Bind(next,ack))=>{
