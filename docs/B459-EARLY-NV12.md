@@ -1,0 +1,4 @@
+# B459 — Early NV12 candidate
+Directly based on B457 (79cf6ea809d7889079881149b4b964628dc3e875), not B458 combined. Only the early render shortcut and long-gap diagnostics from B458 are carried forward; decoder, Hybrid Pull, pacing, transport, audio and queue recovery code remain byte-identical to B457.
+B458 measured 60fps baseline mean/P95 23.513/44.708ms, early claim 22.068/38.753ms, recovery 34.046/66.593ms, combined 26.010/54.125ms. 30fps recovery window 26.431ms mean, 80.633ms P95, 1011 frames/60s; no complete 30fps baseline. Repeated queue-full and reference-loss recovery were observed in the recovery arm. Sequential live runs cannot prove causality.
+No automatic lab switching. Normal streaming uses early claim. Low Delay and the B457 marker are unchanged. Gap diagnostics describe the following frame, not a cause of the gap. Test 30 and 60fps with matching bitrate and game. Logs in ux0:data/green-vita/diagnostics-sessions/. No hardware validation implied.

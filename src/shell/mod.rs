@@ -256,6 +256,18 @@ pub async fn run(mut app: App) -> Result<()> {
             relay_back_as_view,
         );
 
+        // B459: present a ready NV12 frame before the potentially slow app tick.
+        // The old cached geometry must belong to the same active session.
+        // Preserve event/menu/hold handling and native input servicing.
+        if !vita_ime_active && !app.menu.open && hold_progress.is_none() && egui_events.is_empty()
+            && matches!(&app.state,AppState::Streaming(s) if !s.paused && s.hint_started_at.elapsed()>=Duration::from_secs(3))
+            && overlay_cache.as_ref().is_some_and(|(at,k)| *k==(app.settings.show_stream_debug_info,app.settings.hud_page,app.settings.hud_opacity,app.settings.locale) && crate::streaming::policy::reuse_overlay(at.elapsed().as_millis() as u64))
+            && app.state.streaming().is_some_and(|s|audio_session_output.as_ref().is_some_and(|o|std::sync::Arc::ptr_eq(o,&s.direct_video_output())))
+            && surface.try_sync_ready_video_frame()? {
+                surface.draw_scene(true)?;
+                surface.paint_egui(&egui::TexturesDelta::default())?;
+                last_present=Instant::now();
+        }
         app.tick().await?;
         app.tick_update();
         let update_ready_draw=app.update_idle()&&app.updater.report().phase==crate::updates::Phase::Ready&&!app.updater.cancelled();

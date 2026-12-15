@@ -201,7 +201,7 @@ pub(crate) fn hud_metrics(h:&crate::streaming::hud::StreamHud){
 }
 
 pub(crate) fn benchmark_result(r:&crate::streaming::benchmark::Report){
-    let mut lines=vec![("benchmark60_lab".to_owned(),format!("decoder={} textures={} format={}",crate::experimental::decoder_name(),crate::experimental::texture_count(),crate::experimental::texture_format()))];
+    let mut lines=vec![("benchmark60_lab".to_owned(),format!("decoder={} textures={} format={} b459_policy=EARLY_NV12_B457_PACING",crate::experimental::decoder_name(),crate::experimental::texture_count(),crate::experimental::texture_format()))];
     for (stage,d) in [("benchmark60_pipeline",r.pipeline),("benchmark60_interval",r.gap),("benchmark60_claim",r.claim),("benchmark60_decoder_age",r.decoder_age)]{
         lines.push((stage.to_owned(),format!("mode={} profile={} cadence_fps={} window_s={} samples={} omitted={} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={} direct_wakes={} presented={} unmatched={}",r.mode,r.profile,r.cadence,r.seconds,d.count,d.omitted,d.min,d.avg,d.median,d.p95,d.p99,d.max,r.direct_wakes,r.presented,r.unmatched)));
     }
@@ -269,3 +269,7 @@ pub(crate) fn lab_clock_set(name:&str,requested:i32,rc:i32){write_record("lab_cl
 pub(crate) fn lab_clock_restore(want:[i32;4],actual:[i32;4]){write_record("lab_clock_restore",&format!("requested={want:?} actual={actual:?} match={}",want==actual));}
 
 pub(crate) fn rc30_window(w:&crate::streaming::video::timing::Rc30Window,pending:usize,next_phase:u64){write_record("b451_pull30_window",&format!("pending={pending} next_phase_us={next_phase} {w:?}"));}
+
+pub(crate) fn b459_gap(gap:u64,queue:u64,decoder:u64,display:u64,cadence:u8){
+    write_record("b459_present_gap",&format!("gap_us={gap} queue_us={queue} decoder_age_us={decoder} display_us={display} cadence_fps={cadence} policy=EARLY_NV12_B457_PACING"));
+}
