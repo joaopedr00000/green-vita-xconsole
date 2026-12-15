@@ -9,9 +9,27 @@ const WARMUP_US:u64=10_000_000;
 const WINDOW_US:u64=60_000_000;
 const CAP:usize=8192;
 const MAX_WINDOWS:usize=32;
+#[cfg(target_os="vita")]
+fn log_dir()->io::Result<&'static str>{
+    for dir in ["ux0:data/green-vita-comparison", "ux0:/data/green-vita-comparison"] {
+        if std::fs::create_dir_all(dir).is_ok() { return Ok(dir); }
+    }
+    Err(io::Error::other("Cannot create comparison log directory"))
+}
+#[cfg(target_os="vita")]
+pub(crate) fn boot_marker(){
+    let result=(|| -> io::Result<()> { let dir=log_dir()?; let path=format!("{dir}/boot.txt"); crate::fs_utils::write_file_truncating(&path,b"GreenVita Compare 0.5.46 | diagnostics revision 2 | boot OK\n").map_err(io::Error::other)?; Ok(()) })();
+    if let Err(e)=result { eprintln!("Comparison boot log failed: {e}"); }
+}
+#[cfg(not(target_os="vita"))]
+pub(crate) fn boot_marker(){}
+#[cfg(target_os="vita")]
+fn session_marker(){
+    if let Ok(dir)=log_dir(){ let path=format!("{dir}/session-start.txt"); let _=crate::fs_utils::write_file_truncating(&path,b"Decoder worker started | logs saved after each completed window and on exit\n"); }
+}
 #[derive(Clone,Copy,Debug)]
 struct Frame { at:u64, pipe:Option<u64>, age:Option<u64>, gap:Option<u64>, call:u64, decode:u64 }
-#[derive(Debug)]
+#[derive(Clone,Debug)]
 struct Window { number:usize, start:u64, frames:Vec<Frame>, presented:u64, unmatched:u64, failures:u64, omitted:u64, admitted:u64, buckets:[u64;12], low_delay:bool }
 impl Window {
  fn new(number:usize,start:u64,low_delay:bool)->Self{Self{number,start,frames:Vec::with_capacity(CAP),presented:0,unmatched:0,failures:0,omitted:0,admitted:0,buckets:[0;12],low_delay}}
@@ -21,7 +39,10 @@ pub(crate) struct Comparison { start:Option<Instant>, active:Option<Window>, fin
 fn us(now:Instant, earlier:Instant)->u64{now.saturating_duration_since(earlier).as_micros() as u64}
 fn elapsed(start:Instant,now:Instant)->u64{us(now,start)}
 impl Comparison {
- pub(crate) fn new()->Self{Self{finished:Vec::with_capacity(MAX_WINDOWS),..Self::default()}}
+ pub(crate) fn new()->Self{
+  #[cfg(target_os="vita")] session_marker();
+  Self{finished:Vec::with_capacity(MAX_WINDOWS),..Self::default()}
+ }
  pub(crate) fn reset(&mut self){self.active=None;self.start=None;self.last=None;self.low_delay=None;self.mode_changes+=1;}
  pub(crate) fn au(&mut self,now:Instant,direct:bool,low_delay:bool){
    if !direct { self.non_direct+=1;if self.start.is_some(){self.reset();}return; }
@@ -38,7 +59,11 @@ impl Comparison {
    let t=elapsed(start,now);
    if t<WARMUP_US{return;}
    if self.active.as_ref().is_some_and(|w|t>=w.start+WINDOW_US){
-      if let Some(w)=self.active.take(){self.finished.push(w);}
+      if let Some(w)=self.active.take(){
+        #[cfg(target_os="vita")]
+        { let checkpoint=w.clone(); let _=std::thread::Builder::new().name("comparison-log".into()).spawn(move || { let snapshot=Comparison{finished:vec![checkpoint],..Comparison::default()}; if let Err(e)=snapshot.write_logs(){eprintln!("Comparison checkpoint failed: {e}");} }); }
+        self.finished.push(w);
+      }
       if self.finished.len()>=MAX_WINDOWS{self.stopped=true;return;}
    }
    if self.active.is_none(){
@@ -66,8 +91,7 @@ impl Comparison {
  }
  #[cfg(target_os="vita")]
  fn write_logs(&self)->io::Result<()>{
-   let dir="ux0:data/xcloud-rust/diagnostics-sessions";
-   std::fs::create_dir_all(dir)?;
+   let dir=log_dir()?;
    let epoch=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
    let mut suffix=0;
    let (path,summary)=loop{

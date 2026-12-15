@@ -8,7 +8,7 @@ def once(s,a,b):
     if s.count(a)!=1: raise SystemExit(f"Expected exactly one anchor: {a[:90]!r}; got {s.count(a)}")
     return s.replace(a,b,1)
 mod=base/"mod.rs"
-mod.write_text(once(mod.read_text(),"mod decoder;","mod decoder;\nmod comparison;"))
+mod.write_text(once(mod.read_text(),"mod decoder;","mod decoder;\npub(crate) mod comparison;"))
 (base/"comparison.rs").write_bytes(Path(__file__).with_name("upstream_benchmark.rs").read_bytes())
 p=base/"worker.rs"
 s=p.read_text()
@@ -23,4 +23,10 @@ s=once(s,"                decode_result = decode_caught(decoder, &access_unit.da
 s=once(s,"                crate::shell::direct_present::present_target(\n","                let comparison_origin = decoder.as_ref().and_then(|d| d.last_output_origin());\n                let comparison_before = Instant::now();\n                let comparison_ok = crate::shell::direct_present::present_target(\n")
 s=once(s,"                let (texture_index, generation) = direct_target.mark_presented();","                let comparison_after = Instant::now();\n                comparison.present(comparison_after, comparison_before, comparison_origin, comparison_ok, decode_call_us);\n                let (texture_index, generation) = direct_target.mark_presented();")
 p.write_text(s)
+main=root/"src/main.rs"
+main.write_text(once(main.read_text(),"fn main() -> anyhow::Result<()> {","fn main() -> anyhow::Result<()> {\n    crate::streaming::video::comparison::boot_marker();"))
+cargo=root/"Cargo.toml"
+c=once(cargo.read_text(),'title_id = "GREENVITA"','title_id = "GVCOMP546"')
+c=once(c,'title_name = "GreenVita"','title_name = "GreenVita Compare 0.5.46"')
+cargo.write_text(c)
 print("Patched upstream worker: direct present return, PTS origin, per-frame samples, failed presents, original behavior preserved.")

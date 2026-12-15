@@ -44,8 +44,9 @@ jobs:
           with zipfile.ZipFile(p) as z:
               assert z.testzip() is None
               assert "sce_sys/param.sfo" in z.namelist()
-              assert b"GREENVITA\0" in z.read("sce_sys/param.sfo")
+              assert b"GVCOMP546\0" in z.read("sce_sys/param.sfo")
               assert len(z.read("eboot.bin")) > 100000
+              assert b"GreenVita Compare 0.5.46" in z.read("sce_sys/param.sfo")
           shutil.copyfile(p,"../green-vita-v0546-comparison.vpk")
           PY
       - uses: actions/upload-artifact@v4
