@@ -75,12 +75,12 @@ impl Drop for AvcdecLibrary {
     }
 }
 
-struct AvcdecDecoder(SceAvcdecCtrl);
+struct AvcdecDecoder(SceAvcdecCtrl,bool);
 
 impl Drop for AvcdecDecoder {
     fn drop(&mut self) {
         unsafe {
-            internal::lifecycle("delete_decoder",sceAvcdecDeleteDecoder(&mut self.0));
+            if self.1 { self.1=false; internal::lifecycle("delete_decoder",sceAvcdecDeleteDecoder(&mut self.0)); }
         }
     }
 }
@@ -145,7 +145,7 @@ impl PublicDecoder {
             if ret < 0 {
                 bail!("sceAvcdecCreateDecoder failed: {ret:#x}");
             }
-            let decoder = AvcdecDecoder(decoder_control);
+            let decoder = AvcdecDecoder(decoder_control,true);
             crate::diagnostics::decoder_allocation_attempt(refs,phy,true,frame_memory.capacity());
             crate::diagnostics::decoder_config_info(config.decode_width,config.decode_height,config.output_width,config.output_height,refs,phy);
 
@@ -160,6 +160,28 @@ impl PublicDecoder {
                 _lease:lease,
             })
         }
+    }
+
+    // B460: keep the native library, mode 0x80 configuration, codec mapping,
+    // PHYCONT frame memory and exclusive lease. Only replace the instance.
+    // A failed delete poisons the lease as before; never free uncertain memory.
+    fn restart_instance(&mut self,config:DecoderConfig)->Result<()>{
+        anyhow::ensure!(internal::enabled() && !internal::poisoned() && self.decoder.1,"internal decoder unavailable");
+        let memory=self._frame_memory.0.as_ref().ok_or_else(||anyhow::anyhow!("missing retained frame memory"))?;
+        let mut query=SceAvcdecQueryDecoderInfo{horizontal:config.decode_width,vertical:config.decode_height,numOfRefFrames:AVCDEC_NUM_REF_FRAMES};
+        let mut control=SceAvcdecCtrl{handle:0,frameBuf:SceAvcdecBuf{pBuf:memory.ptr.cast(),size:memory.capacity()}};
+        self.decoder.1=false;
+        let rc=unsafe{sceAvcdecDeleteDecoder(&mut self.decoder.0)};
+        internal::lifecycle("b460_delete_instance",rc);
+        crate::diagnostics::internal_api_event("b460_delete_instance",rc,0);
+        anyhow::ensure!(rc>=0,"instance deletion failed: {rc:#x}");
+        let rc=unsafe{internal::sceAvcdecCreateDecoderInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC,&mut control,&mut query)};
+        crate::diagnostics::internal_api_event("b460_create_instance",rc,memory.capacity());
+        anyhow::ensure!(rc>=0,"internal instance recreation failed: {rc:#x}");
+        self.decoder=AvcdecDecoder(control,true);
+        self.picture_state=0;
+        self.last_color_info=None;
+        Ok(())
     }
 
     /// Decodes one Access Unit. Returns None when the hardware produces no picture yet.
@@ -322,15 +344,27 @@ struct AuStats{applied:u64,bypassed:u64,disabled:u64,input_bytes:u64,es_bytes:u6
 impl HwVideoDecoder {
     pub fn new(config:DecoderConfig)->Result<Self>{
         let backend=PublicDecoder::new(config)?;
+        Ok(Self::from_backend(backend,config))
+    }
+    fn from_backend(backend:PublicDecoder,config:DecoderConfig)->Self{
         crate::diagnostics::step("lab_decoder",if internal::enabled(){if internal::low_delay_active(){"INTERNAL_MODE80_B457_LOW_DELAY"}else{"INTERNAL_MODE80_B451_RC2"}}else{"PUBLIC_B406"});
         crate::diagnostics::step("b426_recovery_30","ACTIVE_BACKLOG_ONLY");
         crate::diagnostics::step("b429_recovery_60","QUEUE8_BACKLOG_ONLY");
         let normalize_au=!std::path::Path::new("ux0:data/green-vita/b362-original-au").exists();
         crate::diagnostics::step("au_normalization",if normalize_au{"AUD_MIN2048_ENABLED"}else{"DISABLED_BY_MARKER"});
-        Ok(Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
+        Self{backend,decode_size:(config.decode_width,config.decode_height),calls_by_result:Default::default(),pacing:Default::default(),pending:Pending::new(),clock:PtsClock::default(),period_us:0,over_budget:0,last_submit:None,empty_vcl:0,empty_other:0,seq:0,outputs:0,empty:0,no_output:0,peak_no_output:0,peak_pending:0,
             call_total_us:0,call_max_us:0,frame_lag_sum:0,frame_lag_max:0,matched:0,wait_sum_us:0,
             started:Instant::now(),last_report:Instant::now(),last_generation:None,last_lag:None,
-            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0,home_internal_pull:Default::default(),rc30_pull:Default::default(),b426_cloud_count:0,b426_cloud_saved:0,b426_home_count:0,b426_home_saved:0,b429_cloud_count:0,b429_cloud_saved:0,b429_home_count:0,b429_home_saved:0})
+            ever_output:false,last_input_pts:0,last_output_pts:None,pull_stats:Default::default(),probe:Default::default(),last_lag_log:None,last_empty_log:None,normalize_au,au_stats:Default::default(),home_accelerated:0,home_saved_us:0,home_internal_pull:Default::default(),rc30_pull:Default::default(),b426_cloud_count:0,b426_cloud_saved:0,b426_home_count:0,b426_home_saved:0,b429_cloud_count:0,b429_cloud_saved:0,b429_home_count:0,b429_home_saved:0}
+    }
+    pub(super) fn restart_in_place(mut self,config:DecoderConfig)->Result<Self>{
+        self.backend.restart_instance(config)?;
+        // Reset ALL per-instance software timing, PTS, pacing and pull state.
+        // No stale PTS or stale-generation pictures can cross the IDR boundary.
+        let normalize=self.normalize_au;
+        let mut fresh=Self::from_backend(self.backend,config);
+        fresh.normalize_au=normalize;
+        Ok(fresh)
     }
     pub(super) fn disable_au_normalization(&mut self){self.normalize_au=false;}
     pub(super) fn au_normalization_enabled(&self)->bool{self.normalize_au}

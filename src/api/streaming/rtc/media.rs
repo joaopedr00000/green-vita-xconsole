@@ -301,9 +301,14 @@ impl VideoReceiver {
         let mut selected=[0u16;NACK_REPORT_LIMIT];let mut count=0;
         let mut expedited=false;
         if fast_allowed{
+            // First, holes proven to belong to the active incomplete AU.
             for (seq,at,requested) in &self.missing_video_packets{
                 let age=now.saturating_duration_since(*at).as_micros() as u64;
-                if !*requested&&crate::streaming::policy::integrity_fresh_gap(age)&&count<NACK_REPORT_LIMIT{selected[count]=*seq;count+=1;}
+                if !*requested&&count<NACK_REPORT_LIMIT&&self.rtp.proven_current_hole(*seq)&&crate::streaming::policy::b460_proven_nack(since.map(|d|d.as_micros() as u64),self.rtt_us,self.jitter_us,age){selected[count]=*seq;count+=1;}
+            }
+            for (seq,at,requested) in &self.missing_video_packets{
+                let age=now.saturating_duration_since(*at).as_micros() as u64;
+                if !*requested&&crate::streaming::policy::integrity_fresh_gap(age)&&count<NACK_REPORT_LIMIT&&!selected[..count].contains(seq){selected[count]=*seq;count+=1;}
             }
             expedited=count>0;
         }

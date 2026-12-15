@@ -202,6 +202,16 @@ impl VideoRtp {
         }
     }
 
+    // Prioritize only a proven hole inside the currently incomplete AU. Never
+    // expedite an unclassified timestamp jump or a missing marker on this path.
+    pub(super) fn proven_current_hole(&self,seq:u16)->bool{
+        let Some(p)=self.pending.as_ref()else{return false;};
+        let (Some(first),Some(last))=(self.next_sequence,p.marker_sequence())else{return false;};
+        let span=last.wrapping_sub(first);
+        span<4096 && seq.wrapping_sub(first)<=span &&
+            !p.packets.iter().any(|packet|packet.header.sequence_number==seq)
+    }
+
     /// Clamp user profile + measured jitter to avoid unsafe zero-delay H264 reordering.
     pub(super) fn set_reorder_grace_ms(&mut self, delay_ms: u64) {
         self.reorder_grace = std::time::Duration::from_millis(delay_ms.clamp(8, 80));

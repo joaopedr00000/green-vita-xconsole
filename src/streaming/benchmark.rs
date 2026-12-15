@@ -38,7 +38,14 @@ impl Benchmark{
             publish(Report{phase:1,mode,profile,..Report::default()});
         }
         let Some(start)=self.start else{return None;};
-        if self.done{return None;}
+        if self.done{
+            // Following windows have no extra warm-up. Reuse allocated storage.
+            self.start=now.checked_sub(std::time::Duration::from_secs(WARMUP)).or(Some(now));
+            self.done=false;self.last_status_sec=None;
+            self.presented=0;self.unmatched=0;self.direct_wakes=0;
+            for samples in [&mut self.pipeline,&mut self.gap,&mut self.claim,&mut self.decoder_age]{samples.values.clear();samples.count=0;samples.sum=0;samples.min=0;samples.max=0;}
+            return None;
+        }
         let elapsed=now.saturating_duration_since(start).as_secs();
         if elapsed>=WARMUP+WINDOW{
             self.done=true;
@@ -111,6 +118,13 @@ mod tests{
         let t=Instant::now();let mut b=Benchmark::default();b.tick(t,true,2,2);b.observe(t,1,0,1,false);
         b.observe_verified(t+Duration::from_secs(20),Some(40),0,1,false,1,0);
         assert!(b.tick(t+Duration::from_secs(100),true,2,2).is_none());
+    }
+    #[test]fn continuous_same_cadence(){
+        let t=Instant::now();let mut b=Benchmark::default();let at=|s|t+Duration::from_secs(s);
+        b.tick(at(0),true,2,2);b.observe(at(0),99,0,1,false);
+        b.observe(at(11),20,16667,1,false);assert_eq!(b.tick(at(70),true,2,2).unwrap().pipeline.avg,20);
+        assert!(b.tick(at(71),true,2,2).is_none());b.observe(at(72),30,16667,1,false);
+        assert_eq!(b.tick(at(131),true,2,2).unwrap().pipeline.avg,30);
     }
     #[test]fn bounded_storage(){let mut s=Samples::default();s.prepare();for n in 0..CAP+5{s.add(n as u64);}let r=s.finish();assert_eq!(r.omitted,5);assert_eq!(r.max,(CAP+4)as u64);}
 }

@@ -223,8 +223,15 @@ fn run_decode_loop(
                 Ok(DecoderCommand::Prepare(g)) => {
                     if g!=generation.load(Ordering::Acquire){continue;}
                     let at=Instant::now();
-                    decoder=None;
-                    let created=HwVideoDecoder::new(config);
+                    let fast_enabled=!std::path::Path::new("ux0:data/green-vita/b460-fast-recovery-off").exists();
+                    let fast=if fast_enabled && super::api_internal::enabled(){
+                        decoder.take().and_then(|old|match catch_unwind(AssertUnwindSafe(||old.restart_in_place(config))){
+                            Ok(Ok(fresh))=>{crate::diagnostics::step("b460_recovery","INSTANCE_REUSED");Some(fresh)},
+                            Ok(Err(err))=>{eprintln!("B460 instance restart failed: {err:#}");crate::diagnostics::step("b460_recovery","INSTANCE_FAILED_FULL_FALLBACK");None},
+                            Err(_)=>{crate::diagnostics::step("b460_recovery","INSTANCE_PANIC_FULL_FALLBACK");None}
+                        })
+                    }else{None};
+                    let created=match fast{Some(fresh)=>Ok(fresh),None=>{decoder=None;HwVideoDecoder::new(config)}};
                     let elapsed=at.elapsed().as_micros() as u64;
                     if g!=generation.load(Ordering::Acquire){continue;}
                     match created {
