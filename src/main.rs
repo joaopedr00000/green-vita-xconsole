@@ -51,11 +51,9 @@ mod fs_utils {
 }
 
 fn main() -> anyhow::Result<()> {
-    storage_migration::startup()?;
-    update_install::startup()?;
-    run_app()?;
-    if update_install::requested(){return update_install::finish();}
-    Ok(())
+    // Dedicated lab bubble: no marker, account, updater or storage migration.
+    // Preserve the regular GREENVITA installation and all of its data.
+    shell::offline_lab::run()
 }
 fn run_app()->anyhow::Result<()>{
     let _app_util = safe_memory::AppUtil::initialize()?;

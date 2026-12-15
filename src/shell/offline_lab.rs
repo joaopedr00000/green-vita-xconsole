@@ -14,8 +14,12 @@ pub(crate) fn requested()->bool{Path::new(MARKER).exists()}
 struct Au{bytes:Vec<u8>,mask:u32}
 impl Au{fn clean_idr(&self)->bool{self.mask&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8))}}
 fn load(fps:u32)->Result<Vec<Au>>{
-    let path=format!("app0:lab/{fps}.gvlab");
-    let bytes=fs::read(&path).with_context(||format!("missing packaged fixture {path}"))?;
+    // Compile the fixtures into the executable: no Vita app0 path lookup.
+    let bytes:&[u8]=match fps{
+        30=>include_bytes!("../../static/lab/30.gvlab"),
+        60=>include_bytes!("../../static/lab/60.gvlab"),
+        _=>bail!("unsupported offline cadence")
+    };
     ensure!(bytes.len()<=12*1024*1024&&bytes.get(..4)==Some(b"GVL1"),"invalid fixture");
     let mut pos=4usize;
     fn get(bytes:&[u8],pos:&mut usize)->Result<u32>{
@@ -66,15 +70,23 @@ pub(crate) fn run()->Result<()>{
     let _=fs::remove_file(REPORT);
     let mut file=File::create(REPORT)?;
     record(&mut file,"build,461,scope,native_worker_nv12_sdl_present_return,network,OFFLINE,synthetic_idr_delay_us,100000")?;
-    let _=fs::remove_file(MARKER);
-    let result=run_inner(&mut file);
+    record(&mut file,"status,STARTED_AUTOMATIC")?;
+    file.sync_all()?;
+    let result=(||->Result<()>{
+        let _app_util=crate::safe_memory::AppUtil::initialize()?;
+        crate::diagnostics::initialize();
+        run_inner(&mut file)
+    })();
     match &result{Ok(())=>{let _=record(&mut file,"status,COMPLETE");},Err(e)=>{let msg=format!("{e:#}").replace([',','\r','\n']," ");let _=record(&mut file,&format!("status,ABORTED,{msg}"));}}
+    let _=file.sync_all();
     result
 }
 fn run_inner(file:&mut File)->Result<()>{
     ensure!(crate::streaming::video::api_internal::enabled(),"Mode80 required");
     let deadline=Instant::now()+Duration::from_secs(CAP_SECS);
     let a30=load(30)?;let a60=load(60)?;
+    record(file,&format!("checkpoint,fixtures_loaded,30fps_aus,{},60fps_aus,{}",a30.len(),a60.len()))?;
+    file.sync_all()?;
     crate::experimental::pin_render();
     let _perf=crate::experimental::PerformanceMode::engage();
     crate::settings::set_video_quality(crate::settings::VideoQuality::LowLatency);
@@ -85,13 +97,23 @@ fn run_inner(file:&mut File)->Result<()>{
     let _controller=crate::input::open_first_controller(&controllers);
     let mut events=sdl.event_pump().map_err(anyhow::Error::msg)?;
     let mut surface=VitaSurface::new(&video)?;
+    // Immediate visible launch confirmation, before any decoder initialization.
+    surface.canvas.set_draw_color(sdl2::pixels::Color::RGB(12,45,37));
+    surface.canvas.clear();
+    surface.canvas.present();
+    record(file,"checkpoint,renderer_ready")?;
+    file.sync_all()?;
     let output=Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT));
     let config=DecoderConfig{decode_width:1280,decode_height:720,output_width:HW_OUTPUT_WIDTH,output_height:HW_OUTPUT_HEIGHT};
     let worker=VideoDecodeWorker::spawn(config,Arc::clone(&output),false)?;
+    record(file,"checkpoint,decoder_worker_ready")?;
+    file.sync_all()?;
     // Explicit detach before worker/SDL destruction on all ordinary error paths.
     let result=(||->Result<()>{
         surface.attach_direct_video_output(Arc::clone(&output))?;
         ensure!(crate::experimental::texture_format()=="NV12","NV12 not available");
+        record(file,"checkpoint,nv12_triple_ready")?;
+        file.sync_all()?;
         record(file,"columns,phase,metric,count,avg_us,median_us,p95_us,p99_us,max_us,omitted")?;
         record(file,"loss_columns,phase,kind,method_0_full_1_fast_2_fallback,prepare_us,loss_to_present_us")?;
         let mut rtp=0u32;
@@ -108,6 +130,7 @@ fn run_inner(file:&mut File)->Result<()>{
             if let Ok(mut slot)=worker.latest_result.lock(){*slot=None;}
             surface.reset_benchmark();
             record(file,&format!("phase_start,{name},fps,{fps},seconds,{PHASE_SECS}"))?;
+            file.sync_all()?;
             let start=Instant::now();
             let end=start+Duration::from_secs(PHASE_SECS);
             let mut next=start;let mut idx=0usize;
