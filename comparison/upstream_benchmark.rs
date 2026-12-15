@@ -1,6 +1,9 @@
 //! B456-style comparison. No I/O, allocation or percentile sort per frame.
 //! Direct decoder-owned presentation only. All measured pictures are PTS matched.
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+#[cfg(target_os="vita")]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(target_os="vita")]
 use std::io::{self, Write, BufWriter};
 const WARMUP_US:u64=10_000_000;
 const WINDOW_US:u64=60_000_000;
@@ -14,13 +17,13 @@ impl Window {
  fn new(number:usize,start:u64,low_delay:bool)->Self{Self{number,start,frames:Vec::with_capacity(CAP),presented:0,unmatched:0,failures:0,omitted:0,admitted:0,buckets:[0;12],low_delay}}
 }
 #[derive(Default)]
-pub(super) struct Comparison { start:Option<Instant>, active:Option<Window>, finished:Vec<Window>, last:Option<Instant>, stopped:bool, mode_changes:u64, low_delay:Option<bool>, non_direct: u64 }
+pub(crate) struct Comparison { start:Option<Instant>, active:Option<Window>, finished:Vec<Window>, last:Option<Instant>, stopped:bool, mode_changes:u64, low_delay:Option<bool>, non_direct: u64 }
 fn us(now:Instant, earlier:Instant)->u64{now.saturating_duration_since(earlier).as_micros() as u64}
 fn elapsed(start:Instant,now:Instant)->u64{us(now,start)}
 impl Comparison {
- pub(super) fn new()->Self{Self{finished:Vec::with_capacity(MAX_WINDOWS),..Self::default()}}
- pub(super) fn reset(&mut self){self.active=None;self.start=None;self.last=None;self.low_delay=None;self.mode_changes+=1;}
- pub(super) fn au(&mut self,now:Instant,direct:bool,low_delay:bool){
+ pub(crate) fn new()->Self{Self{finished:Vec::with_capacity(MAX_WINDOWS),..Self::default()}}
+ pub(crate) fn reset(&mut self){self.active=None;self.start=None;self.last=None;self.low_delay=None;self.mode_changes+=1;}
+ pub(crate) fn au(&mut self,now:Instant,direct:bool,low_delay:bool){
    if !direct { self.non_direct+=1;if self.start.is_some(){self.reset();}return; }
    if self.low_delay.is_some_and(|v|v!=low_delay){self.reset();}
    self.low_delay=Some(low_delay);
@@ -43,7 +46,7 @@ impl Comparison {
       self.active=Some(Window::new(self.finished.len()+1,base,self.low_delay.unwrap_or(false)));
    }
  }
- pub(super) fn present(&mut self,now:Instant,before:Instant,origin:Option<Instant>,ok:bool,decode:u64){
+ pub(crate) fn present(&mut self,now:Instant,before:Instant,origin:Option<Instant>,ok:bool,decode:u64){
    if !ok{self.advance(now);if let Some(w)=self.active.as_mut(){w.failures+=1;}return;}
    let start=*self.start.get_or_insert(now);
    self.advance(now);
@@ -56,7 +59,7 @@ impl Comparison {
      if w.frames.len()<CAP{w.frames.push(Frame{at:t-w.start,pipe:origin.map(|o|us(now,o)),age:origin.map(|o|us(before,o)),gap,call:us(now,before),decode});}else{w.omitted+=1;}
    }
  }
- pub(super) fn finish(&mut self){
+ pub(crate) fn finish(&mut self){
    self.advance(Instant::now());
    #[cfg(target_os="vita")]
    if let Err(e)=self.write_logs(){eprintln!("B456 comparison log write failed: {e}");}
