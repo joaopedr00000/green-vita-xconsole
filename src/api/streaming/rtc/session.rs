@@ -14,6 +14,7 @@ use rtc::sansio::Protocol;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+const KEYFRAME_REQUEST_COOLDOWN: Duration = Duration::from_millis(500);
 const INITIAL_VIDEO_GRACE: Duration = Duration::from_millis(500);
 const INITIAL_VIDEO_KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -311,9 +312,8 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     }
 
     fn request_keyframe(&mut self, requested: bool, now: Instant) {
-        let cooldown=Duration::from_millis(crate::streaming::policy::b460_pli_cooldown_ms(self.home,self.video.waiting_for_keyframe(),self.video.keyframe_decoder_ready()));
         let cooldown_elapsed = self.last_keyframe_request.is_none_or(|requested_at| {
-            now.duration_since(requested_at) >= cooldown
+            now.duration_since(requested_at) >= KEYFRAME_REQUEST_COOLDOWN
         });
         // Do not invite a clean IDR while native recreation is still running.
         // The waiting-for-IDR retry in pump reissues after preparation.

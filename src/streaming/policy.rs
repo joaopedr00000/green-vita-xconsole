@@ -395,16 +395,3 @@ mod b456_tests{
         assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(24_000),true,true),16);
     }
 }
-
-// B460: expedite confirmed AU holes only on measured low-jitter cloud links.
-// Original retry cadence and report caps are retained.
-pub fn b460_proven_nack(since:Option<u64>,rtt:Option<u64>,jitter:u64,age:u64)->bool{
-    since.is_none_or(|v|v>=12_000)&&rtt.is_some_and(|v|(1..=60_000).contains(&v))&&jitter<=2_000&&(3_000..=40_000).contains(&age)
-}
-pub fn b460_pli_cooldown_ms(home:bool,waiting:bool,ready:bool)->u64{
-    if !home&&waiting&&ready{300}else{500}
-}
-#[cfg(test)]mod b460_tests{use super::*;
- #[test]fn confirmed_gap_fast_path(){assert!(b460_proven_nack(None,Some(24000),1000,3000));assert!(!b460_proven_nack(Some(11999),Some(24000),1000,3000));assert!(!b460_proven_nack(None,None,1000,3000));assert!(!b460_proven_nack(None,Some(24000),2001,3000));assert!(!b460_proven_nack(None,Some(24000),1000,2999));}
- #[test]fn pli_only_recovery(){assert_eq!(b460_pli_cooldown_ms(false,true,true),300);for (h,w,r) in [(true,true,true),(false,false,true),(false,true,false)]{assert_eq!(b460_pli_cooldown_ms(h,w,r),500);}}
-}

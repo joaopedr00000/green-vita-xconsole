@@ -4,6 +4,7 @@ unsafe extern "C" {}
 
 mod egui_painter;
 mod surface;
+pub(crate) mod offline_lab;
 
 use crate::app::ui::build_ui;
 use crate::input::{

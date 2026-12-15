@@ -41,6 +41,9 @@ pub struct VideoDecodeWorker {
     primed_generation:Arc<AtomicU64>,
     recovery_waiting:AtomicBool,
     prepared_generation:Arc<AtomicU64>,
+    fast_recovery:Arc<AtomicBool>,
+    prepare_us:Arc<AtomicU64>,
+    prepare_method:Arc<AtomicU64>,
     pub(crate) latest_result: Arc<Mutex<Option<DecodeResult>>>,
     pub(crate) result_ready: Arc<tokio::sync::Notify>,
 }
@@ -61,6 +64,12 @@ impl VideoDecodeWorker {
         let worker_primed=Arc::clone(&primed_generation);
         let prepared_generation=Arc::new(AtomicU64::new(u64::MAX));
         let worker_prepared=Arc::clone(&prepared_generation);
+        let fast_recovery=Arc::new(AtomicBool::new(!std::path::Path::new("ux0:data/green-vita/b460-fast-recovery-off").exists()));
+        let worker_fast=Arc::clone(&fast_recovery);
+        let prepare_us=Arc::new(AtomicU64::new(0));
+        let worker_prepare_us=Arc::clone(&prepare_us);
+        let prepare_method=Arc::new(AtomicU64::new(0));
+        let worker_prepare_method=Arc::clone(&prepare_method);
         let latest_result = Arc::new(Mutex::new(None));
         let worker_latest_result = Arc::clone(&latest_result);
         let result_ready = Arc::new(tokio::sync::Notify::new());
@@ -78,7 +87,7 @@ impl VideoDecodeWorker {
                     worker_generation,
                     worker_failed_generation,
                     worker_primed,
-                    worker_prepared,
+                    worker_prepared,worker_fast,worker_prepare_us,worker_prepare_method,
                     worker_latest_result,
                     worker_result_ready,
                     decoder,
@@ -96,13 +105,17 @@ impl VideoDecodeWorker {
             failed_generation,
             primed_generation,
             recovery_waiting:AtomicBool::new(false),
-            prepared_generation,
+            prepared_generation,fast_recovery,prepare_us,prepare_method,
             latest_result,
             result_ready,
         })
     }
 
     pub(crate) fn pending_count(&self)->usize{self.access_units.len()}
+    pub(crate) fn offline_recovery_mode(&self,fast:bool){self.fast_recovery.store(fast,Ordering::Release);}
+    // method 0=full, 1=instance, 2=fallback. The generation acquire in
+    // recovery_accepts orders the measurements published by the worker.
+    pub(crate) fn offline_prepare_info(&self)->(u64,u64){(self.prepare_us.load(Ordering::Acquire),self.prepare_method.load(Ordering::Acquire))}
     pub(crate) fn integrity_enabled(&self)->bool{!self.home}
     // Separate generation-tagged fault channel: a newer picture cannot overwrite it.
     pub(crate) fn reference_loss_pending(&self)->bool{!self.home&&self.failed_generation.load(Ordering::Acquire)==self.generation.load(Ordering::Acquire)}
@@ -199,6 +212,9 @@ fn run_decode_loop(
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
     prepared_generation:Arc<AtomicU64>,
+    fast_recovery:Arc<AtomicBool>,
+    prepare_us:Arc<AtomicU64>,
+    prepare_method:Arc<AtomicU64>,
     latest_result: Arc<Mutex<Option<DecodeResult>>>,
     result_ready: Arc<tokio::sync::Notify>,
     initial_decoder: HwVideoDecoder,
@@ -223,7 +239,7 @@ fn run_decode_loop(
                 Ok(DecoderCommand::Prepare(g)) => {
                     if g!=generation.load(Ordering::Acquire){continue;}
                     let at=Instant::now();
-                    let fast_enabled=!std::path::Path::new("ux0:data/green-vita/b460-fast-recovery-off").exists();
+                    let fast_enabled=fast_recovery.load(Ordering::Acquire)&&super::api_internal::enabled();
                     let fast=if fast_enabled && super::api_internal::enabled(){
                         decoder.take().and_then(|old|match catch_unwind(AssertUnwindSafe(||old.restart_in_place(config))){
                             Ok(Ok(fresh))=>{crate::diagnostics::step("b460_recovery","INSTANCE_REUSED");Some(fresh)},
@@ -231,8 +247,11 @@ fn run_decode_loop(
                             Err(_)=>{crate::diagnostics::step("b460_recovery","INSTANCE_PANIC_FULL_FALLBACK");None}
                         })
                     }else{None};
+                    let method=if fast.is_some(){1}else if fast_enabled{2}else{0};
                     let created=match fast{Some(fresh)=>Ok(fresh),None=>{decoder=None;HwVideoDecoder::new(config)}};
                     let elapsed=at.elapsed().as_micros() as u64;
+                    prepare_us.store(elapsed,Ordering::Release);
+                    prepare_method.store(method,Ordering::Release);
                     if g!=generation.load(Ordering::Acquire){continue;}
                     match created {
                         Ok(mut fresh)=>{
