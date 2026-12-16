@@ -183,7 +183,7 @@ impl VideoReceiver {
         if self.decoder.reference_loss_pending(){
             self.decoder.begin_resync();self.rtp.wait_for_keyframe();*keyframe_requested=true;
             self.integrity_texture_resyncs=self.integrity_texture_resyncs.saturating_add(1);
-            self.bitrate.frame_damaged(2);self.stats.dropped=self.stats.dropped.saturating_add(1);
+            if !self.home{self.bitrate.frame_damaged(2);}self.stats.dropped=self.stats.dropped.saturating_add(1);
             crate::diagnostics::step("b394_reference_loss","TEXTURE_GAP_WAIT_CLEAN_IDR");
         }
         while let Some(result) = self
@@ -219,7 +219,8 @@ impl VideoReceiver {
                 self.last_decoder_error_logged = Some(now);
             }
             self.pending_recovery_log = true;
-            self.bitrate.frame_damaged(decode_errors.saturating_mul(2));
+            // Home REMB reflects network assembly damage, not a local decoder fault.
+            if !self.home{self.bitrate.frame_damaged(decode_errors.saturating_mul(2));}
             self.stats.decode_errors = self.stats.decode_errors.saturating_add(decode_errors);
             self.decoder.reset_decoder();
             self.rtp.wait_for_keyframe();
@@ -295,7 +296,10 @@ impl VideoReceiver {
         let normal_due=since.is_none_or(|d|d>=NACK_INTERVAL);
         // Only use the earlier slot for a new, recent unrequested gap on a
         // measured usable path. Retries retain the old 35ms cadence.
-        let fast_allowed=!self.home&&crate::streaming::policy::integrity_fast_nack(since.map(|d|d.as_micros() as u64),self.rtt_us,self.jitter_us);
+        let since_us=since.map(|d|d.as_micros() as u64);
+        let fast_allowed=if self.home{
+            crate::streaming::policy::home_b463_fast_nack(since_us,self.rtt_us,self.jitter_us)
+        }else{crate::streaming::policy::integrity_fast_nack(since_us,self.rtt_us,self.jitter_us)};
         if !normal_due&&!fast_allowed{return;}
         let grace=Duration::from_millis(self.nack_grace_ms());
         let mut selected=[0u16;NACK_REPORT_LIMIT];let mut count=0;

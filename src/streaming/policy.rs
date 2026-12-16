@@ -329,7 +329,7 @@ impl FuIntegrity{
  // or WAN paths keep the existing B393 bounds. Only incomplete frames wait.
  pub fn home_b422_reorder_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,recent:bool)->u64{
      if rtt.is_some_and(|v|(1..=10_000).contains(&v))&&jitter<=3_000{
-         if missing||recent{base.min(24)}else{base.min(16)}
+         if missing||recent{base.max(24)}else{base.min(16)}
      }else{home_reorder_grace_ms(base,jitter,rtt,missing,recent)}
  }
  #[cfg(test)]mod b422_home_policy_tests{
@@ -349,7 +349,10 @@ impl FuIntegrity{
      }
      #[test]fn measured_lan_only(){
          assert_eq!(home_b422_reorder_ms(32,1000,Some(4000),false,false),16);
-         assert_eq!(home_b422_reorder_ms(32,1000,Some(4000),true,true),24);
+         assert_eq!(home_b422_reorder_ms(32,1000,Some(4000),true,true),32);
+        assert_eq!(home_b422_reorder_ms(12,1000,Some(4000),true,false),24);
+        assert_eq!(home_b422_reorder_ms(16,1000,Some(4000),false,true),24);
+        assert_eq!(home_b422_reorder_ms(48,1000,Some(4000),true,true),48);
          assert_eq!(home_b422_reorder_ms(32,1000,None,false,false),32);
          assert_eq!(home_b422_reorder_ms(32,1000,Some(50000),true,true),32);
      }
@@ -393,5 +396,22 @@ mod b456_tests{
         assert_eq!(cloud_b456_reorder_ms(16,20_000,Some(90_000),true,false),80);
         assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(300_000),true,false),16);
         assert_eq!(cloud_b456_reorder_ms(16,2_000,Some(24_000),true,true),16);
+    }
+}
+
+// B463: expedited first NACKs only on measured low-delay home links.
+// Existing report limits and retry cadence remain unchanged.
+pub fn home_b463_fast_nack(since_us:Option<u64>,rtt_us:Option<u64>,jitter_us:u64)->bool{
+    rtt_us.is_some_and(|r|(1..=20_000).contains(&r))&&integrity_fast_nack(since_us,rtt_us,jitter_us)
+}
+#[cfg(test)]mod b463_home_tests{
+    use super::*;
+    #[test]fn expedited_nack_requires_measured_usable_link(){
+        assert!(home_b463_fast_nack(None,Some(1403),438));
+        assert!(home_b463_fast_nack(Some(12_000),Some(20_000),4_000));
+        assert!(!home_b463_fast_nack(Some(11_999),Some(1403),438));
+        assert!(!home_b463_fast_nack(None,None,438));
+        assert!(!home_b463_fast_nack(None,Some(20_001),438));
+        assert!(!home_b463_fast_nack(None,Some(1403),4_001));
     }
 }

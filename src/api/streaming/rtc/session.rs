@@ -55,6 +55,7 @@ pub(crate) struct RtcSession<B: RtcSessionBackend> {
     pub(crate) audio: AudioReceiver,
     home:bool,
     last_keyframe_request: Option<Instant>,
+    deferred_home_keyframe: bool,
     last_decoded_at:Option<Instant>,
     last_decoded_id:u64,
     stall_pli_sent:bool,
@@ -86,6 +87,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             audio: AudioReceiver::new(config.audio_sample_rate, config.audio_payload_type),
             home:config.home,
             last_keyframe_request: None,
+            deferred_home_keyframe: false,
             last_decoded_at:None,last_decoded_id:0,stall_pli_sent:false,
             initial_video_watchdog_started_at: None,
             last_initial_video_keyframe_request: None,
@@ -317,11 +319,13 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         });
         // Do not invite a clean IDR while native recreation is still running.
         // The waiting-for-IDR retry in pump reissues after preparation.
-        if !self.home && !self.video.keyframe_decoder_ready(){return;}
-        if !requested || !cooldown_elapsed {
+        if self.home&&!self.video.waiting_for_keyframe(){self.deferred_home_keyframe=false;}
+        if !self.video.keyframe_decoder_ready(){
+            if self.home&&requested{self.deferred_home_keyframe=true;}
             return;
         }
-
+        if !(requested||self.deferred_home_keyframe)||!cooldown_elapsed{return;}
+        self.deferred_home_keyframe=false;
         self.last_keyframe_request = Some(now);
         if self.home{crate::diagnostics::step("home_recovery","KEYFRAME_REQUEST");}else{crate::diagnostics::step("b394_integrity_pli","KEYFRAME_REQUEST");}
         self.backend.notify_keyframe_requested(&mut self.peer);
