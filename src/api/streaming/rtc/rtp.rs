@@ -90,6 +90,8 @@ pub(super) struct VideoRtp {
     queue_recovery:crate::streaming::video::timing::QueueRecovery,
     last_overflow_log:Option<Instant>,overflow_count:u64,
     stream_too_large: bool,
+    max_width:u32,max_height:u32,strict_rejected:bool,
+    reported_size:Option<(u32,u32)>,
     waiting_for_keyframe: bool,
     held_future: Vec<Packet>,
     reorder_grace: std::time::Duration,
@@ -185,7 +187,7 @@ impl PendingVideoFrame {
 }
 
 impl VideoRtp {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(max_width:u32,max_height:u32) -> Self {
         Self {
             depacketizer: H264Packet::default(),
             pending: None,
@@ -196,6 +198,7 @@ impl VideoRtp {
             cadence:Default::default(),feed_cadence:Default::default(),needs_clean_idr:true,startup_skipped:0,accepted_size:None,
             queue_recovery:Default::default(),last_overflow_log:None,overflow_count:0,
             stream_too_large: false,
+            max_width,max_height,strict_rejected:false,reported_size:None,
             waiting_for_keyframe: false,
             held_future: Vec::new(),
             reorder_grace: DEFAULT_VIDEO_REORDER_GRACE,
@@ -207,6 +210,7 @@ impl VideoRtp {
         self.reorder_grace = std::time::Duration::from_millis(delay_ms.clamp(8, 80));
     }
 
+    pub(super) fn strict_size_rejected(&self)->bool{self.strict_rejected}
     pub(super) fn waiting_for_keyframe(&self) -> bool {
         self.waiting_for_keyframe||self.queue_recovery.waiting()||self.needs_clean_idr
     }
@@ -364,13 +368,21 @@ impl VideoRtp {
 
         let unit = inspect_h264_access_unit(&data);
         stats.encoded_resolution = unit.resolution;
-        let sample_too_large = unit
-            .resolution
-            .is_some_and(|(width, height)| width > STREAM_WIDTH || height > STREAM_HEIGHT);
+        if let Some((w,h))=unit.resolution{if self.reported_size!=Some((w,h)){
+            self.reported_size=Some((w,h));
+            crate::diagnostics::decoder_negotiated_info(w,h,unit.has_pps);
+        }}
+        let sample_too_large = unit.resolution.is_some_and(|(width,height)|width>self.max_width||height>self.max_height);
+        if self.strict_rejected{return stats;}
+        if sample_too_large&&(self.max_width<STREAM_WIDTH||self.max_height<STREAM_HEIGHT){
+            self.strict_rejected=true;
+            crate::diagnostics::step("b467_native_probe","OVERSIZE_SPS_STRICT_STOP_REMOVE_MARKER");
+            return stats;
+        }
         if sample_too_large {
             eprintln!(
                 "Dropping H264 access unit larger than decoder: {:?} > {}x{}",
-                unit.resolution, STREAM_WIDTH, STREAM_HEIGHT
+                unit.resolution, self.max_width, self.max_height
             );
             self.stream_too_large = true;
             // Flush queued decoder work once, then wait for a compatible IDR instead of feeding
@@ -393,7 +405,7 @@ impl VideoRtp {
             }
             self.stream_too_large = false;
         }
-        let clean_idr=unit.has_idr&&unit.has_pps&&unit.resolution.is_some_and(|(w,h)|w>0&&h>0&&w<=STREAM_WIDTH&&h<=STREAM_HEIGHT);
+        let clean_idr=unit.has_idr&&unit.has_pps&&unit.resolution.is_some_and(|(w,h)|w>0&&h>0&&w<=self.max_width&&h<=self.max_height);
         let changed=unit.resolution.is_some_and(|s|self.accepted_size.is_some_and(|old|old!=s));
         if changed&&!clean_idr{self.needs_clean_idr=true;}
         if self.needs_clean_idr&&!clean_idr{

@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::api::streaming::rtc::peer::RtcDataChannelConfig;
 use crate::api_xbox::streaming::rtc::protocol::ChannelIds;
-use crate::streaming::video::{REQUEST_HEIGHT, REQUEST_WIDTH};
+use crate::streaming::video::requested_stream_size;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeStage {
@@ -133,8 +133,7 @@ pub fn generate_message(path: &str, data: Value) -> Value {
 }
 
 pub fn startup_messages() -> Vec<Value> {
-    let width = REQUEST_WIDTH;
-    let height = REQUEST_HEIGHT;
+    let (width,height)=requested_stream_size();
 
     vec![
         generate_message(

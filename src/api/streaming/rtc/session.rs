@@ -131,7 +131,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         self.transport.receive(&mut self.peer);
         let gathered_candidates = self.handle_peer_events();
         let mut keyframe_requested = self.handle_peer_messages();
+        anyhow::ensure!(!self.video.strict_size_rejected(),"Server ignored 544p request; remove b467-native-decoder and restart GreenVita to use 720p capacity");
         self.video.expire_video_hold(&mut keyframe_requested);
+        anyhow::ensure!(!self.video.strict_size_rejected(),"Server sent an oversized H264 SPS; remove b467-native-decoder and restart GreenVita");
         self.video.drain_decoder(&mut keyframe_requested);
 
         let now = Instant::now();

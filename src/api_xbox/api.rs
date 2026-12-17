@@ -329,13 +329,18 @@ impl ApiClient {
         let is_console = self.config.console_cloud.as_ref()
             .is_some_and(|console| console.host == credentials.host
                 && console.token == credentials.token);
+        let original_device=if is_console { XBOX_ONE_DEVICE_INFO_JSON } else { DEVICE_INFO_JSON };
+        // Change only display dimensions on the play request, not identity/auth.
+        let device_info=if path.ends_with("/play")&&crate::streaming::video::native_probe()!=crate::streaming::video::NativeProbe::Baseline{
+            original_device.replace("\"widthInPixels\":1280,\"heightInPixels\":720","\"widthInPixels\":960,\"heightInPixels\":544")
+        }else{original_device.to_owned()};
         let mut request = self
             .client
             .request(method, url)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .header("X-Gssv-Client", if is_console { "XboxOne" } else { "XboxComBrowser" })
-            .header("X-MS-Device-Info", if is_console { XBOX_ONE_DEVICE_INFO_JSON } else { DEVICE_INFO_JSON });
+            .header("X-MS-Device-Info", device_info);
         if is_console {
             request = request.header("User-Agent", XBOX_ONE_USER_AGENT);
         }
