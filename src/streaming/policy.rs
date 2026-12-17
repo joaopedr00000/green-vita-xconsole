@@ -415,3 +415,6 @@ pub fn home_b463_fast_nack(since_us:Option<u64>,rtt_us:Option<u64>,jitter_us:u64
         assert!(!home_b463_fast_nack(None,Some(1403),4_001));
     }
 }
+
+// B469: cap synchronous render wait, preserving frequent runtime servicing.
+pub const NATIVE_RENDER_WAIT_MAX_US:u64=2_000;

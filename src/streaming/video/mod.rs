@@ -52,6 +52,7 @@ pub(crate) struct DirectVideoOutput {
     state: Mutex<DirectVideoOutputState>,
     frame_displayed: Condvar,
     frame_ready:tokio::sync::Notify,
+    native_frame_ready:Condvar,
     pub(crate) decoder_ready: AtomicBool,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -70,6 +71,7 @@ impl DirectVideoOutput {
             }),
             frame_displayed: Condvar::new(),
             frame_ready:tokio::sync::Notify::new(),
+            native_frame_ready:Condvar::new(),
             decoder_ready: AtomicBool::new(false),
             width,
             height,
@@ -99,6 +101,7 @@ impl DirectVideoOutput {
         state.retiring=false;
         drop(state);
         self.frame_displayed.notify_all();
+        self.native_frame_ready.notify_one();
         self.frame_ready.notify_one();
     }
 
@@ -116,6 +119,16 @@ impl DirectVideoOutput {
             if left.is_zero(){return false;}
             if tokio::time::timeout(left,self.frame_ready.notified()).await.is_err(){return self.has_pending();}
         }
+    }
+
+    // B469: wait on the same predicate and mutex used by publication. The
+    // condition variable releases the mutex while sleeping; the RTC worker
+    // runs on a separate OS thread. Never spin or wait past the input slice.
+    pub(crate) fn wait_ready_native(&self,timeout:Duration)->bool{
+        let Ok(state)=self.state.lock() else{return false;};
+        let timeout=timeout.min(Duration::from_micros(crate::streaming::policy::NATIVE_RENDER_WAIT_MAX_US));
+        let Ok((state,_))=self.native_frame_ready.wait_timeout_while(state,timeout,|s|!s.retiring&&s.targets.is_some()&&s.pending.is_none()) else{return false;};
+        !state.retiring&&state.targets.is_some()&&state.pending.is_some()
     }
 
     /// Nonblocking claim for the frame-ready render shortcut. Ownership is
@@ -209,6 +222,7 @@ impl DirectVideoTargetGuard<'_> {
         state.in_flight=None;
         self.active=false;
         drop(state);
+        self.output.native_frame_ready.notify_one();
         self.output.frame_displayed.notify_all();
         self.output.frame_ready.notify_one();
         frame

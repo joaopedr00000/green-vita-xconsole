@@ -280,7 +280,7 @@ pub async fn run(mut app: App) -> Result<()> {
             (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a,b),
             (None,None) => true, _ => false,
         };
-        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark(); }
+        if !same { if let Some(s)=app.state.streaming(){audio_renderer.bind_session(s.audio_receiver());crate::diagnostics::step("b469_render_wake","NATIVE_CONDVAR_BOUNDED_2MS");}else{audio_renderer.clear_session();} overlay_cache=None; last_present=Instant::now(); surface.reset_benchmark(); }
         audio_session_output = output;
         let native_config = match &app.state {
             AppState::Streaming(s) if !s.paused => s.native_config(&app.settings),
@@ -414,7 +414,11 @@ pub async fn run(mut app: App) -> Result<()> {
                     if let (Some(gap),Some(output))=(gap,audio_session_output.as_ref()){
                         let until_gap=if direct_wake{Duration::ZERO}else{gap.saturating_sub(last_present.elapsed())};
                         if until_gap.is_zero(){
-                            early=output.wait_ready(slice).await;
+                            if direct_wake{
+                                // Same validated texture ownership; bypass executor wake latency.
+                                early=output.wait_ready_native(slice);
+                                if !early{tokio::task::yield_now().await;}
+                            }else{early=output.wait_ready(slice).await;}
                         }else{
                             sleep(slice.min(until_gap)).await;
                         }
