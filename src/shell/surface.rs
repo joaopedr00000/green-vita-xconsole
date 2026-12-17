@@ -196,7 +196,7 @@ impl VitaSurface {
 
     // Offline only: same NV12 texture ownership, SDL/GXM draw and present.
     // Timestamp origin is the actual worker enqueue, not the fixture schedule.
-    pub(super) fn offline_present(&mut self,progress:u32)->Result<Option<(Instant,Instant,u64,u64,u64,bool)>>{
+    pub(super) fn offline_present(&mut self,progress:u32)->Result<Option<(Instant,Instant,u64,u64,u64,u64,bool)>>{
         if !self.try_sync_ready_video_frame()?{return Ok(None);}
         let (decoded,enqueued,claimed,stages)=self.pending_display_timestamps.expect("accepted lab frame");
         self.draw_scene(true)?;
@@ -204,7 +204,7 @@ impl VitaSurface {
         self.canvas.fill_rect(sdl2::rect::Rect::new(0,540,progress.clamp(1,960),4)).map_err(anyhow::Error::msg)?;
         self.paint_egui(&egui::TexturesDelta::default())?;
         let done=Instant::now();
-        Ok(Some((done,enqueued,claimed.saturating_duration_since(decoded).as_micros() as u64,stages.decoder_age_us,stages.queue_us,stages.verified)))
+        Ok(Some((done,enqueued,claimed.saturating_duration_since(decoded).as_micros() as u64,stages.decoder_age_us,stages.queue_us,stages.decode_us,stages.verified)))
     }
 
     pub fn draw_scene(&mut self, show_video: bool) -> Result<()> {

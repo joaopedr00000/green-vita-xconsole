@@ -4,16 +4,16 @@ use std::{fs::{self,File},io::Write,path::Path,sync::Arc,time::{Duration,Instant
 use crate::streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT};
 use super::surface::VitaSurface;
 const ROOT:&str="ux0:data/green-vita";
-const MARKER:&str="ux0:data/green-vita/b465-offline-lab";
-const REPORT:&str="ux0:data/green-vita/diagnostics-sessions/b465-frame-lab.csv";
+const MARKER:&str="ux0:data/green-vita/b466-offline-lab";
+const REPORT:&str="ux0:data/green-vita/diagnostics-sessions/b466-decode-lab.csv";
 const WARMUP:u64=5;
 const MEASURE:u64=30;
 const CAP_SECS:u64=720;
 pub(crate) fn requested()->bool{Path::new(MARKER).exists()}
 struct Au{bytes:Vec<u8>,mask:u32}
 impl Au{fn clean_idr(&self)->bool{self.mask&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8))}}
-fn load(fps:u32)->Result<Vec<Au>>{
-    let path=format!("app0:lab/{fps}.gvlab");
+fn load(fps:u32,native:bool)->Result<Vec<Au>>{
+    let path=if native{format!("app0:lab/native-{fps}.gvlab")}else{format!("app0:lab/{fps}.gvlab")};
     let bytes=fs::read(&path).with_context(||format!("missing packaged fixture {path}"))?;
     ensure!(bytes.len()<=12*1024*1024&&bytes.get(..4)==Some(b"GVL1"),"invalid fixture");
     let mut pos=4usize;
@@ -64,11 +64,12 @@ pub(crate) fn run()->Result<()>{
     fs::create_dir_all(format!("{ROOT}/diagnostics-sessions"))?;
     let _=fs::remove_file(REPORT);
     let mut file=File::create(REPORT)?;
-    record(&mut file,"build,465,scope,offline_AU_to_SDL_present_return,network,OFFLINE,warmup_s,5,measure_s,30")?;
+    record(&mut file,"build,466,scope,offline_AU_to_SDL_present_return,network,OFFLINE,warmup_s,5,measure_s,30")?;
     let _=fs::remove_file(MARKER);
     let result=run_inner(&mut file);
     crate::streaming::video::timing::b464_set_early_pull(false);
     match &result{Ok(())=>{let _=record(&mut file,"status,COMPLETE");},Err(e)=>{let msg=format!("{e:#}").replace([',','\r','\n']," ");let _=record(&mut file,&format!("status,ABORTED,{msg}"));}}
+    file.sync_all()?;
     result
 }
 fn run_inner(file:&mut File)->Result<()>{
@@ -76,7 +77,7 @@ fn run_inner(file:&mut File)->Result<()>{
     use std::sync::atomic::Ordering::Relaxed;
     ensure!(crate::streaming::video::api_internal::enabled(),"Mode80 required");
     let deadline=Instant::now()+Duration::from_secs(CAP_SECS);
-    let a30=load(30)?;let a60=load(60)?;
+    // Load one fixture per phase to keep heap use bounded.
     crate::experimental::pin_render();
     let _perf=crate::experimental::PerformanceMode::engage();
     crate::settings::set_video_quality(crate::settings::VideoQuality::LowLatency);
@@ -94,15 +95,16 @@ fn run_inner(file:&mut File)->Result<()>{
        for burst in [false,true]{
         // Reverse the arm order on half of cases to reduce order bias.
         let order=if home^burst{[true,false]}else{[false,true]};
-        for early in order{
+        for native in order{
           ensure!(Instant::now()<deadline,"lab time cap");
           phase+=1;
-          let name=format!("{}_{}_{}_{}",if home{"HOME"}else{"CLOUD"},fps,if burst{"BURST"}else{"CLEAN"},if early{"EARLY"}else{"RC4"});
-          crate::streaming::video::timing::b464_set_early_pull(early);
-          let aus=if fps==30{&a30}else{&a60};
+          let name=format!("{}_{}_{}_{}",if home{"HOME"}else{"CLOUD"},fps,if burst{"BURST"}else{"CLEAN"},if native{"NATIVE544"}else{"720P"});
+          crate::streaming::video::timing::b464_set_early_pull(false);
+          let aus=load(fps,native)?;
+          let (width,height)=if native{(960,544)}else{(1280,720)};
           let period=if fps==30{33333u64}else{16667u64};
           let output=Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT));
-          let config=DecoderConfig{decode_width:1280,decode_height:720,output_width:HW_OUTPUT_WIDTH,output_height:HW_OUTPUT_HEIGHT};
+          let config=DecoderConfig{decode_width:width,decode_height:height,output_width:HW_OUTPUT_WIDTH,output_height:HW_OUTPUT_HEIGHT};
           // Each phase owns its SDL renderer; unsafe SDL textures must not accumulate.
           let mut surface=VitaSurface::new(&video)?;
           let mut worker=VideoDecodeWorker::spawn(config,Arc::clone(&output),home)?;
@@ -130,19 +132,20 @@ fn run_inner(file:&mut File)->Result<()>{
             let mut waiting=false;
             let mut pipe=Stats::default();let mut claim=Stats::default();let mut decode=Stats::default();let mut queue=Stats::default();let mut gaps=Stats::default();
             for s in [&mut pipe,&mut claim,&mut decode,&mut queue,&mut gaps]{s.values.reserve(2048);}
+            let mut call=Stats::default();call.values.reserve(2048);
             let mut last_present=None::<Instant>;
             while Instant::now()<drain{
               ensure!(Instant::now()<deadline,"lab time cap");
               ensure!(!cancelled(&mut events),"lab cancelled");
               if let Some(Err(e))=worker.latest_result.lock().ok().and_then(|mut x|x.take()){bail!("decoder worker: {e}");}
               let progress=((phase-1)*960/16+(Instant::now().saturating_duration_since(start).as_millis() as u64).min(35000)*960/(16*35000)) as u32;
-              if let Some((done,enqueued,c,d,q,verified))=surface.offline_present(progress)?{
+              if let Some((done,enqueued,c,d,q,call_us,verified))=surface.offline_present(progress)?{
                 if enqueued>=warm&&enqueued<end{
                   if verified{
                     presented+=1;
                     let latency=done.saturating_duration_since(enqueued).as_micros() as u64;
                     if latency<=period{ontime+=1;}
-                    pipe.add(latency);claim.add(c);decode.add(d);queue.add(q);
+                    pipe.add(latency);claim.add(c);decode.add(d);queue.add(q);call.add(call_us);
                     if let Some(at)=last_present{gaps.add(done.saturating_duration_since(at).as_micros() as u64);}
                     last_present=Some(done);
                   }else{unmatched+=1;}
@@ -167,7 +170,7 @@ fn run_inner(file:&mut File)->Result<()>{
                     let at=Instant::now();
                     let measured=at>=warm&&at<end;
                     if measured{attempted+=1;}
-                    let ok=worker.submit_access_unit(au.bytes.clone(),Some(period),idr,(slot as u32).wrapping_mul(90_000/fps),au.mask,Some((1280,720)),period);
+                    let ok=worker.submit_access_unit(au.bytes.clone(),Some(period),idr,(slot as u32).wrapping_mul(90_000/fps),au.mask,Some((width,height)),period);
                     if ok{if measured{accepted+=1;}waiting=false;}
                     else{if measured{rejects+=1;}worker.begin_resync();waiting=true;}
                   }
@@ -178,8 +181,8 @@ fn run_inner(file:&mut File)->Result<()>{
             }
             // Slots remaining at deadline are explicit source misses.
             late+=total.saturating_sub(slot.max(first_measured));
-            record(file,&format!("counts,{name},{},{fps},{},{},{},{attempted},{accepted},{presented},{unmatched},{ontime},{rejects},{gated},{late},{},{},{}",if home{"HOME"}else{"CLOUD"},if burst{"BURST"}else{"CLEAN"},if early{"EARLY"}else{"RC4"},MEASURE*u64::from(fps),metrics::METRICS.decoded.load(Relaxed).saturating_sub(d0),metrics::OUTPUT_REPLACEMENTS.load(Relaxed).saturating_sub(r0),metrics::METRICS.resyncs.load(Relaxed).saturating_sub(s0)))?;
-            for (metric,stats) in [("pipe",&mut pipe),("claim",&mut claim),("decoder_age",&mut decode),("queue",&mut queue),("interval",&mut gaps)]{
+            record(file,&format!("counts,{name},{},{fps},{},{},{},{attempted},{accepted},{presented},{unmatched},{ontime},{rejects},{gated},{late},{},{},{}",if home{"HOME"}else{"CLOUD"},if burst{"BURST"}else{"CLEAN"},if native{"NATIVE544"}else{"720P"},MEASURE*u64::from(fps),metrics::METRICS.decoded.load(Relaxed).saturating_sub(d0),metrics::OUTPUT_REPLACEMENTS.load(Relaxed).saturating_sub(r0),metrics::METRICS.resyncs.load(Relaxed).saturating_sub(s0)))?;
+            for (metric,stats) in [("pipe",&mut pipe),("claim",&mut claim),("decoder_age",&mut decode),("queue",&mut queue),("decode_call",&mut call),("interval",&mut gaps)]{
               record(file,&format!("stats,{name},{metric},{}",stats.summary()))?;
             }
             Ok(())

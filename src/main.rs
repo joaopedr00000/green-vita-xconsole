@@ -61,7 +61,13 @@ fn run_app()->anyhow::Result<()>{
     let _app_util = safe_memory::AppUtil::initialize()?;
     diagnostics::initialize();
     diagnostics::step("decoder_boot",if streaming::video::api_internal::enabled(){"INTERNAL_MODE80"}else{"PUBLIC"});
-    if shell::offline_lab::requested(){return shell::offline_lab::run();}
+    if shell::offline_lab::requested(){
+        let result=shell::offline_lab::run();
+        diagnostics::step("b466_lab_exit","LAB_RETURNED");
+        let shutdown=diagnostics::shutdown_for_lab();
+        result?;shutdown?;
+        return Ok(());
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

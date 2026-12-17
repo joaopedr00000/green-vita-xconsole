@@ -11,7 +11,7 @@ const DIR: &str = "ux0:data/green-vita";
 static LOG_STATUS: AtomicU64 = AtomicU64::new(0);
 static SESSION:AtomicU64=AtomicU64::new(0);
 static NEXT_SESSION:AtomicU64=AtomicU64::new(0);
-enum Event{Record{session:u64,stage:String,result:String},Begin(u64),End{session:u64,ack:std::sync::mpsc::Sender<bool>},Benchmark{session:u64,lines:Vec<(String,String)>}}
+enum Event{Record{session:u64,stage:String,result:String},Begin(u64),End{session:u64,ack:std::sync::mpsc::Sender<bool>},Benchmark{session:u64,lines:Vec<(String,String)>},Shutdown}
 pub(crate) fn begin_comparison_session(){
     let session=NEXT_SESSION.fetch_add(1,Ordering::Relaxed)+1;
     if send_control(Event::Begin(session)){SESSION.store(session,Ordering::Release);}else{SESSION.store(0,Ordering::Release);}
@@ -30,6 +30,14 @@ fn send_control(mut e:Event)->bool{
 pub(crate) fn log_status()->u64{LOG_STATUS.load(Ordering::Relaxed)}
 const QUEUE_CAPACITY: usize = 256;
 static SENDER: OnceLock<Option<SyncSender<Event>>> = OnceLock::new();
+static WRITER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+pub(crate) fn shutdown_for_lab()->anyhow::Result<()>{
+    anyhow::ensure!(send_control(Event::Shutdown),"diagnostic shutdown signal failed");
+    let handle=WRITER.lock().map_err(|_|anyhow::anyhow!("diagnostic writer lock poisoned"))?.take().ok_or_else(||anyhow::anyhow!("diagnostic writer unavailable"))?;
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while !handle.is_finished(){anyhow::ensure!(Instant::now()<deadline,"diagnostic writer shutdown timed out");std::thread::sleep(Duration::from_millis(1));}
+    handle.join().map_err(|_|anyhow::anyhow!("diagnostic writer panicked"))?;Ok(())
+}
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static LAST_METRIC: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
@@ -141,11 +149,15 @@ pub(crate) fn initialize() {
             }
             let mut active:Option<archive::Archive>=None;
             let mut sequence=0u64;
-            while let Ok(first)=rx.recv(){
+            'writer: while let Ok(first)=rx.recv(){
                 for event in std::iter::once(first).chain(rx.try_iter().take(QUEUE_CAPACITY)){
                     sequence=sequence.saturating_add(1);
                     let mut ok=true;
                     match event{
+                        Event::Shutdown=>{
+                            for a in [&mut boot,&mut active].into_iter().flatten(){let _=a.finish("LAB_SHUTDOWN",DROPPED.load(Ordering::Relaxed));}
+                            break 'writer;
+                        }
                         Event::Begin(session)=>{
                             if let Some(mut a)=active.take(){let _=a.finish("SUPERSEDED",DROPPED.load(Ordering::Relaxed));}
                             active=open(session).ok();
@@ -172,7 +184,7 @@ pub(crate) fn initialize() {
                 }
                 for a in [&mut boot,&mut active].into_iter().flatten(){if a.flush().is_err(){LOG_STATUS.store(2,Ordering::Relaxed);}}
             }
-        }).ok().map(|_|tx)
+        }).ok().map(|handle|{if let Ok(mut slot)=WRITER.lock(){*slot=Some(handle);}tx})
     });
 }
 fn enqueue(e:Event){
