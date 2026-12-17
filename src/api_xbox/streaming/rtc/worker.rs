@@ -23,10 +23,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
     }
 
     fn session_config(&self) -> RtcSessionConfig {
-        use crate::streaming::video::{NativeProbe,native_probe};
-        let probe=native_probe();
-        let (width,height)=if probe==NativeProbe::Strict{(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT)}else{(STREAM_WIDTH,STREAM_HEIGHT)};
-        crate::diagnostics::step("b467_native_probe",match probe{NativeProbe::Baseline=>"BASELINE_720P",NativeProbe::Request=>"REQUEST_544P_KEEP_720P_CAPACITY",NativeProbe::Strict=>"STRICT_544P_CAPACITY"});
+        crate::diagnostics::step("b468_native","REQUEST_544P_AUTO_SPS_FALLBACK");
         RtcSessionConfig {
             home: self.stream.is_home,
             stun_server: STUN_SERVER,
@@ -34,8 +31,8 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
             audio_sample_rate: AUDIO_SAMPLE_RATE as u32,
             audio_payload_type: AUDIO_PAYLOAD_TYPE,
             decoder: DecoderConfig {
-                decode_width: width,
-                decode_height: height,
+                decode_width: STREAM_WIDTH,
+                decode_height: STREAM_HEIGHT,
                 output_width: HW_OUTPUT_WIDTH,
                 output_height: HW_OUTPUT_HEIGHT,
             },

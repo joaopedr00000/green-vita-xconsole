@@ -65,7 +65,6 @@ pub(crate) struct VideoReceiver {
 impl VideoReceiver {
     pub(crate) fn decoded_frame_id(&self)->u64{self.next_frame_id}
     pub(crate) fn waiting_for_keyframe(&self)->bool{self.rtp.waiting_for_keyframe()}
-    pub(crate) fn strict_size_rejected(&self)->bool{self.rtp.strict_size_rejected()}
     pub(crate) fn recent_rtp(&self,now:Instant)->bool{self.last_rtp_arrival.is_some_and(|(at,_)|now.saturating_duration_since(at)<Duration::from_millis(250))}
     pub(crate) fn new(
         config: DecoderConfig,
@@ -79,7 +78,7 @@ impl VideoReceiver {
             track_id: None,
             receiver_id: None,
             ssrc: None,
-            rtp: rtp::VideoRtp::new(config.decode_width,config.decode_height),
+            rtp: rtp::VideoRtp::new(),
             decoder: VideoDecodeWorker::spawn(config, direct_output,home)?,
             latest_frame: None,
             next_frame_id: 0,

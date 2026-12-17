@@ -331,7 +331,7 @@ impl ApiClient {
                 && console.token == credentials.token);
         let original_device=if is_console { XBOX_ONE_DEVICE_INFO_JSON } else { DEVICE_INFO_JSON };
         // Change only display dimensions on the play request, not identity/auth.
-        let device_info=if path.ends_with("/play")&&crate::streaming::video::native_probe()!=crate::streaming::video::NativeProbe::Baseline{
+        let device_info=if path.ends_with("/play"){
             original_device.replace("\"widthInPixels\":1280,\"heightInPixels\":720","\"widthInPixels\":960,\"heightInPixels\":544")
         }else{original_device.to_owned()};
         let mut request = self

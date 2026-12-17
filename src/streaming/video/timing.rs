@@ -540,3 +540,18 @@ impl Rc30Pull{
   assert_eq!(p.window.input_block,5);assert_eq!(p.window.budget_block,5);
  }
 }
+
+// B468: choose only hardware-tested capacity classes from the parsed SPS.
+pub(crate) fn native_capacity(w:u32,h:u32)->Option<(u32,u32)>{
+    if w==0||h==0||w>1280||h>720{return None;}
+    if w<=960&&h<=544{Some((960,544))}else{Some((1280,720))}
+}
+#[cfg(test)]mod b468_tests{use super::*;#[test]fn tested_capacity_classes(){
+    assert_eq!(native_capacity(960,544),Some((960,544)));
+    assert_eq!(native_capacity(960,540),Some((960,544)));
+    assert_eq!(native_capacity(1280,720),Some((1280,720)));
+    assert_eq!(native_capacity(1024,540),Some((1280,720)));
+    assert_eq!(native_capacity(960,545),Some((1280,720)));
+    assert_eq!(native_capacity(0,544),None);
+    assert_eq!(native_capacity(1920,1080),None);
+}}

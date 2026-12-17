@@ -15,15 +15,8 @@ pub const HW_OUTPUT_WIDTH: u32 = 960;
 pub const HW_OUTPUT_HEIGHT: u32 = 544;
 pub const REQUEST_WIDTH:u32=STREAM_WIDTH;
 pub const REQUEST_HEIGHT:u32=STREAM_HEIGHT;
-// B467 test-only: read markers once per process so handshake and decoder agree.
-#[derive(Clone,Copy,PartialEq,Eq)]pub(crate) enum NativeProbe{Baseline,Request,Strict}
-pub(crate) fn native_probe()->NativeProbe{
-    static MODE:std::sync::OnceLock<NativeProbe>=std::sync::OnceLock::new();
-    *MODE.get_or_init(||if std::path::Path::new("ux0:data/green-vita/b467-request-544p").exists(){
-        if std::path::Path::new("ux0:data/green-vita/b467-native-decoder").exists(){NativeProbe::Strict}else{NativeProbe::Request}
-    }else{NativeProbe::Baseline})
-}
-pub(crate) fn requested_stream_size()->(u32,u32){if native_probe()==NativeProbe::Baseline{(REQUEST_WIDTH,REQUEST_HEIGHT)}else{(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT)}}
+// B468: always request the Vita panel size. Actual SPS controls native allocation.
+pub(crate) fn requested_stream_size()->(u32,u32){(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT)}
 
 pub use memory::reserve_decoder_cdram;
 pub use metrics::video_performance_summary;

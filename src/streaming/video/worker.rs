@@ -218,7 +218,7 @@ fn run_decode_loop(
     latest_result: Arc<Mutex<Option<DecodeResult>>>,
     result_ready: Arc<tokio::sync::Notify>,
     initial_decoder: HwVideoDecoder,
-    config: DecoderConfig,
+    mut config: DecoderConfig,
     direct_output: Arc<DirectVideoOutput>,
 ) {
     let mut au_enabled=initial_decoder.au_normalization_enabled();
@@ -279,7 +279,7 @@ fn run_decode_loop(
                 decode_queued_access_unit(
                     &mut decoder,
                     &mut au_enabled,
-                    config,
+                    &mut config,
                     &generation,
                     &failed_generation,
                     &primed_generation,
@@ -298,7 +298,7 @@ fn run_decode_loop(
 fn decode_queued_access_unit(
     decoder: &mut Option<HwVideoDecoder>,
     au_enabled:&mut bool,
-    config: DecoderConfig,
+    config: &mut DecoderConfig,
     generation: &AtomicU64,
     failed_generation:&AtomicU64,
     primed_generation:&AtomicU64,
@@ -314,6 +314,24 @@ fn decode_queued_access_unit(
         return;
     }
 
+    // Only a verified clean IDR (SPS+PPS+IDR) can change the native allocation.
+    // Use the two proven capacity classes; never allocate from untrusted dimensions.
+    // This worker owns the only decoder lease, so drop the old library synchronously.
+    if access_unit.clean_idr && super::api_internal::enabled(){
+        if let Some((width,height))=access_unit.encoded_size{
+            let size=super::timing::native_capacity(width,height);
+            if let Some((dw,dh))=size{
+                if (dw,dh)!=(config.decode_width,config.decode_height){
+                    *decoder=None;
+                    config.decode_width=dw;config.decode_height=dh;
+                    *pull_allowed=true;
+                    crate::diagnostics::step("b468_native",if dw==960{"NATIVE_544P_CONFIRMED_SPS"}else{"FALLBACK_720P_CONFIRMED_SPS"});
+                }
+            }else{
+                publish_result(latest_result,result_ready,Err("invalid H264 SPS dimensions".to_owned()));return;
+            }
+        }
+    }
     // Wait before reserving a renderer texture, never while holding its lock.
     // Recheck generation after sleeping so reset/stop does not submit stale AUs.
     let pace_started=Instant::now();
@@ -349,7 +367,7 @@ fn decode_queued_access_unit(
     }
     if decoder.is_none() {
         if !access_unit.clean_idr {return;}
-        match HwVideoDecoder::new(config) {
+        match HwVideoDecoder::new(*config) {
             Ok(mut new_decoder) => {
                 if !*au_enabled{new_decoder.disable_au_normalization();}
                 *decoder=Some(new_decoder);
