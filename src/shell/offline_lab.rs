@@ -4,8 +4,8 @@ use std::{fs::{self,File},io::Write,path::Path,sync::Arc,time::{Duration,Instant
 use crate::streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT};
 use super::surface::VitaSurface;
 const ROOT:&str="ux0:data/green-vita";
-const MARKER:&str="ux0:data/green-vita/b464-offline-lab";
-const REPORT:&str="ux0:data/green-vita/diagnostics-sessions/b464-frame-lab.csv";
+const MARKER:&str="ux0:data/green-vita/b465-offline-lab";
+const REPORT:&str="ux0:data/green-vita/diagnostics-sessions/b465-frame-lab.csv";
 const WARMUP:u64=5;
 const MEASURE:u64=30;
 const CAP_SECS:u64=720;
@@ -64,7 +64,7 @@ pub(crate) fn run()->Result<()>{
     fs::create_dir_all(format!("{ROOT}/diagnostics-sessions"))?;
     let _=fs::remove_file(REPORT);
     let mut file=File::create(REPORT)?;
-    record(&mut file,"build,464,scope,offline_AU_to_SDL_present_return,network,OFFLINE,warmup_s,5,measure_s,30")?;
+    record(&mut file,"build,465,scope,offline_AU_to_SDL_present_return,network,OFFLINE,warmup_s,5,measure_s,30")?;
     let _=fs::remove_file(MARKER);
     let result=run_inner(&mut file);
     crate::streaming::video::timing::b464_set_early_pull(false);
@@ -86,7 +86,6 @@ fn run_inner(file:&mut File)->Result<()>{
     let controllers=sdl.game_controller().map_err(anyhow::Error::msg)?;
     let _controller=crate::input::open_first_controller(&controllers);
     let mut events=sdl.event_pump().map_err(anyhow::Error::msg)?;
-    let mut surface=VitaSurface::new(&video)?;
     record(file,"counts_columns,phase,path,fps,arrival,arm,source_slots,attempted,accepted,presented_verified,presented_unmatched,deadline_met,queue_rejects,gated,late_source_slots,decoded_all_phase,output_replacements_all_phase,resyncs_all_phase")?;
     record(file,"stats_columns,phase,metric,count,avg_us,median_us,p95_us,p99_us,max_us,omitted")?;
     let mut phase=0u64;
@@ -104,7 +103,9 @@ fn run_inner(file:&mut File)->Result<()>{
           let period=if fps==30{33333u64}else{16667u64};
           let output=Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT));
           let config=DecoderConfig{decode_width:1280,decode_height:720,output_width:HW_OUTPUT_WIDTH,output_height:HW_OUTPUT_HEIGHT};
-          let worker=VideoDecodeWorker::spawn(config,Arc::clone(&output),home)?;
+          // Each phase owns its SDL renderer; unsafe SDL textures must not accumulate.
+          let mut surface=VitaSurface::new(&video)?;
+          let mut worker=VideoDecodeWorker::spawn(config,Arc::clone(&output),home)?;
           let result=(||->Result<()>{
             surface.attach_direct_video_output(Arc::clone(&output))?;
             ensure!(crate::experimental::texture_format()=="NV12","NV12 not available");
@@ -184,7 +185,12 @@ fn run_inner(file:&mut File)->Result<()>{
             Ok(())
           })();
           surface.detach_direct_video_output();
+          let stop_at=Instant::now();
+          let stopped=worker.offline_stop_and_join();
           drop(worker);
+          drop(surface);
+          stopped?;
+          record(file,&format!("phase_shutdown,{name},joined_us,{}",stop_at.elapsed().as_micros()))?;
           result?;
         }
        }

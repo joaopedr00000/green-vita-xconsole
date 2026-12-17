@@ -36,6 +36,7 @@ pub struct VideoDecodeWorker {
     home:bool,
     access_units: Sender<QueuedAccessUnit>,
     commands: Sender<DecoderCommand>,
+    thread: Option<std::thread::JoinHandle<()>>,
     generation: Arc<AtomicU64>,
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
@@ -76,7 +77,7 @@ impl VideoDecodeWorker {
         let worker_result_ready = Arc::clone(&result_ready);
         let worker_direct_output = Arc::clone(&direct_output);
 
-        std::thread::Builder::new()
+        let thread=std::thread::Builder::new()
             .name("green-vita-video-decode".to_owned())
             .spawn(move || {
                 #[cfg(target_os = "vita")]
@@ -101,6 +102,7 @@ impl VideoDecodeWorker {
             home,
             access_units,
             commands,
+            thread:Some(thread),
             generation,
             failed_generation,
             primed_generation,
@@ -111,6 +113,19 @@ impl VideoDecodeWorker {
         })
     }
 
+    // Offline phase boundary only. Live Drop remains nonblocking.
+    pub(crate) fn offline_stop_and_join(&mut self)->Result<()> {
+        self.generation.fetch_add(1,Ordering::AcqRel);
+        let _=self.commands.send(DecoderCommand::Stop);
+        let deadline=Instant::now()+std::time::Duration::from_secs(3);
+        while self.thread.as_ref().is_some_and(|t|!t.is_finished()){
+            anyhow::ensure!(Instant::now()<deadline,"AVCDEC worker shutdown timed out; abort lab without creating another decoder");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if let Some(thread)=self.thread.take(){thread.join().map_err(|_|anyhow::anyhow!("AVCDEC worker panicked during shutdown"))?;}
+        anyhow::ensure!(!super::api_internal::poisoned(),"AVCDEC cleanup failed; restart GreenVita");
+        Ok(())
+    }
     pub(crate) fn pending_count(&self)->usize{self.access_units.len()}
     pub(crate) fn offline_recovery_mode(&self,fast:bool){self.fast_recovery.store(fast,Ordering::Release);}
     // method 0=full, 1=instance, 2=fallback. The generation acquire in
