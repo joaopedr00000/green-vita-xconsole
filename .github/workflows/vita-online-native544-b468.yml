@@ -42,6 +42,9 @@ jobs:
         working-directory: modern
         env:
           RUSTFLAGS: "-C target-feature=-neon"
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+          CARGO_NET_RETRY: "5"
+          CARGO_HTTP_TIMEOUT: "120"
           GREEN_VITA_BUILD: "468"
           GV_STREAM_ENGINE: modern
           GV_BINARY_COMMIT: ${{ github.sha }}
@@ -50,6 +53,12 @@ jobs:
           test "$GREEN_VITA_BUILD" = "468"
           grep -Fqx 'version = "0.3.10-beta.8"' Cargo.toml
           test ! -e static/legacy.self
+          # Keep the known-good lockfile revision; Git CLI avoids libgit2 SSL issues.
+          for attempt in 1 2 3; do
+            if cargo fetch --locked; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
           cargo vita build vpk --release
           python3 - <<'PY'
           import zipfile,hashlib
