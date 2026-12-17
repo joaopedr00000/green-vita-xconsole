@@ -4,12 +4,11 @@ use std::{fs::{self,File},io::Write,path::Path,sync::Arc,time::{Duration,Instant
 use crate::streaming::video::{DecoderConfig,DirectVideoOutput,VideoDecodeWorker,HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT};
 use super::surface::VitaSurface;
 const ROOT:&str="ux0:data/green-vita";
-const MARKER:&str="ux0:data/green-vita/b461-offline-lab";
-const REPORT:&str="ux0:data/green-vita/diagnostics-sessions/b461-offline-lab.csv";
-const PHASE_SECS:u64=75;
-const CAP_SECS:u64=540;
-const LOSS_AT:[u64;4]=[20,35,50,65];
-const IDR_DELAY:Duration=Duration::from_millis(100);
+const MARKER:&str="ux0:data/green-vita/b464-offline-lab";
+const REPORT:&str="ux0:data/green-vita/diagnostics-sessions/b464-frame-lab.csv";
+const WARMUP:u64=5;
+const MEASURE:u64=30;
+const CAP_SECS:u64=720;
 pub(crate) fn requested()->bool{Path::new(MARKER).exists()}
 struct Au{bytes:Vec<u8>,mask:u32}
 impl Au{fn clean_idr(&self)->bool{self.mask&((1<<5)|(1<<7)|(1<<8))==((1<<5)|(1<<7)|(1<<8))}}
@@ -60,18 +59,21 @@ fn wait_prepared(worker:&VideoDecodeWorker,events:&mut sdl2::EventPump,deadline:
         std::thread::sleep(Duration::from_millis(1));
     }Ok(())
 }
-struct Loss{at:Instant,ready_at:Instant,first_submit:Option<Instant>,method:u64,prepare_us:u64,kind:&'static str}
+// A phase uses one fresh worker and texture set. No real network or login.
 pub(crate) fn run()->Result<()>{
     fs::create_dir_all(format!("{ROOT}/diagnostics-sessions"))?;
     let _=fs::remove_file(REPORT);
     let mut file=File::create(REPORT)?;
-    record(&mut file,"build,461,scope,native_worker_nv12_sdl_present_return,network,OFFLINE,synthetic_idr_delay_us,100000")?;
+    record(&mut file,"build,464,scope,offline_AU_to_SDL_present_return,network,OFFLINE,warmup_s,5,measure_s,30")?;
     let _=fs::remove_file(MARKER);
     let result=run_inner(&mut file);
+    crate::streaming::video::timing::b464_set_early_pull(false);
     match &result{Ok(())=>{let _=record(&mut file,"status,COMPLETE");},Err(e)=>{let msg=format!("{e:#}").replace([',','\r','\n']," ");let _=record(&mut file,&format!("status,ABORTED,{msg}"));}}
     result
 }
 fn run_inner(file:&mut File)->Result<()>{
+    use crate::streaming::video::metrics as metrics;
+    use std::sync::atomic::Ordering::Relaxed;
     ensure!(crate::streaming::video::api_internal::enabled(),"Mode80 required");
     let deadline=Instant::now()+Duration::from_secs(CAP_SECS);
     let a30=load(30)?;let a60=load(60)?;
@@ -85,114 +87,108 @@ fn run_inner(file:&mut File)->Result<()>{
     let _controller=crate::input::open_first_controller(&controllers);
     let mut events=sdl.event_pump().map_err(anyhow::Error::msg)?;
     let mut surface=VitaSurface::new(&video)?;
-    let output=Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT));
-    let config=DecoderConfig{decode_width:1280,decode_height:720,output_width:HW_OUTPUT_WIDTH,output_height:HW_OUTPUT_HEIGHT};
-    let worker=VideoDecodeWorker::spawn(config,Arc::clone(&output),false)?;
-    // Explicit detach before worker/SDL destruction on all ordinary error paths.
-    let result=(||->Result<()>{
-        surface.attach_direct_video_output(Arc::clone(&output))?;
-        ensure!(crate::experimental::texture_format()=="NV12","NV12 not available");
-        record(file,"columns,phase,metric,count,avg_us,median_us,p95_us,p99_us,max_us,omitted")?;
-        record(file,"loss_columns,phase,kind,method_0_full_1_fast_2_fallback,prepare_us,loss_to_present_us")?;
-        let mut rtp=0u32;
-        for (phase,(fps,fast)) in [(30u32,false),(30,true),(60,false),(60,true)].into_iter().enumerate(){
-            ensure!(Instant::now()<deadline,"lab time cap");
-            let name=match (fps,fast){(30,false)=>"30_FULL",(30,true)=>"30_FAST",(60,false)=>"60_FULL",_=>"60_FAST"};
-            let aus=if fps==30{&a30}else{&a60};
-            let period=if fps==30{33333u64}else{16667u64};
-            worker.offline_recovery_mode(fast);
+    record(file,"counts_columns,phase,path,fps,arrival,arm,source_slots,attempted,accepted,presented_verified,presented_unmatched,deadline_met,queue_rejects,gated,late_source_slots,decoded_all_phase,output_replacements_all_phase,resyncs_all_phase")?;
+    record(file,"stats_columns,phase,metric,count,avg_us,median_us,p95_us,p99_us,max_us,omitted")?;
+    let mut phase=0u64;
+    for home in [false,true]{
+      for fps in [30u32,60]{
+       for burst in [false,true]{
+        // Reverse the arm order on half of cases to reduce order bias.
+        let order=if home^burst{[true,false]}else{[false,true]};
+        for early in order{
+          ensure!(Instant::now()<deadline,"lab time cap");
+          phase+=1;
+          let name=format!("{}_{}_{}_{}",if home{"HOME"}else{"CLOUD"},fps,if burst{"BURST"}else{"CLEAN"},if early{"EARLY"}else{"RC4"});
+          crate::streaming::video::timing::b464_set_early_pull(early);
+          let aus=if fps==30{&a30}else{&a60};
+          let period=if fps==30{33333u64}else{16667u64};
+          let output=Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH,HW_OUTPUT_HEIGHT));
+          let config=DecoderConfig{decode_width:1280,decode_height:720,output_width:HW_OUTPUT_WIDTH,output_height:HW_OUTPUT_HEIGHT};
+          let worker=VideoDecodeWorker::spawn(config,Arc::clone(&output),home)?;
+          let result=(||->Result<()>{
+            surface.attach_direct_video_output(Arc::clone(&output))?;
+            ensure!(crate::experimental::texture_format()=="NV12","NV12 not available");
+            worker.offline_recovery_mode(true);
             worker.begin_resync();
             wait_prepared(&worker,&mut events,(Instant::now()+Duration::from_secs(3)).min(deadline))?;
             let _=output.claim_latest();
-            // Discard the old mailbox before starting a new generation.
             if let Ok(mut slot)=worker.latest_result.lock(){*slot=None;}
-            surface.reset_benchmark();
-            record(file,&format!("phase_start,{name},fps,{fps},seconds,{PHASE_SECS}"))?;
+            let d0=metrics::METRICS.decoded.load(Relaxed);
+            let r0=metrics::OUTPUT_REPLACEMENTS.load(Relaxed);
+            let s0=metrics::METRICS.resyncs.load(Relaxed);
+            record(file,&format!("phase_start,{name},phase,{phase}"))?;
             let start=Instant::now();
-            let end=start+Duration::from_secs(PHASE_SECS);
-            let mut next=start;let mut idx=0usize;
-            let mut loss:Option<Loss>=None;let mut loss_index=0usize;let mut injected=0u64;let mut extra=0u64;let mut recovered=0u64;
-            let mut submitted=0u64;let mut presented=0u64;let mut unmatched=0u64;let mut queue_rejects=0u64;let mut late_slots=0u64;
-            let mut pipe=Stats::default();let mut claim=Stats::default();let mut decode=Stats::default();let mut queue=Stats::default();let mut gaps=Stats::default();let mut recovery=Stats::default();
-            for s in [&mut pipe,&mut claim,&mut decode,&mut queue,&mut gaps]{s.values.reserve(5000);}
-            let mut last_present:Option<Instant>=None;
-            while Instant::now()<end{
-                ensure!(Instant::now()<deadline,"lab time cap");
-                ensure!(!cancelled(&mut events),"lab cancelled");
-                // Poll the real worker's mailbox so Hybrid Pull sees the same
-                // consumption contract as gameplay. Any native error fails lab.
-                let reply=worker.latest_result.lock().ok().and_then(|mut slot|slot.take());
-                if let Some(Err(e))=reply{bail!("decoder worker: {e}");}
-                let now=Instant::now();let elapsed=now.saturating_duration_since(start);
-                let progress=((phase as u64*PHASE_SECS*1000+elapsed.as_millis() as u64)*960/(4*PHASE_SECS*1000)) as u32;
-                if let Some((done,enqueued,c,d,q,verified))=surface.offline_present(progress)?{
-                    // Old-generation output is excluded from the recovery metric.
-                    if loss.as_ref().is_some_and(|l|l.first_submit.is_some_and(|t|enqueued>=t))&&verified{
-                        let l=loss.take().unwrap();
-                        let age=done.saturating_duration_since(l.at).as_micros() as u64;
-                        recovery.add(age);recovered+=1;
-                        record(file,&format!("loss,{name},{},{},{},{}",l.kind,l.method,l.prepare_us,age))?;
-                    }
-                    if done.saturating_duration_since(start)>=Duration::from_secs(5){
-                        presented+=1;
-                        if verified{pipe.add(done.saturating_duration_since(enqueued).as_micros() as u64);claim.add(c);decode.add(d);queue.add(q);}else{unmatched+=1;}
-                        if let Some(at)=last_present{gaps.add(done.saturating_duration_since(at).as_micros() as u64);}
-                        last_present=Some(done);
-                    }
+            let warm=start+Duration::from_secs(WARMUP);
+            let end=warm+Duration::from_secs(MEASURE);
+            let drain=end+Duration::from_secs(1);
+            let total=(WARMUP+MEASURE)*u64::from(fps);
+            let first_measured=WARMUP*u64::from(fps);
+            let mut slot=0u64;let mut attempted=0u64;let mut accepted=0u64;
+            let mut presented=0u64;let mut unmatched=0u64;let mut ontime=0u64;
+            let mut rejects=0u64;let mut gated=0u64;let mut late=0u64;
+            let mut waiting=false;
+            let mut pipe=Stats::default();let mut claim=Stats::default();let mut decode=Stats::default();let mut queue=Stats::default();let mut gaps=Stats::default();
+            for s in [&mut pipe,&mut claim,&mut decode,&mut queue,&mut gaps]{s.values.reserve(2048);}
+            let mut last_present=None::<Instant>;
+            while Instant::now()<drain{
+              ensure!(Instant::now()<deadline,"lab time cap");
+              ensure!(!cancelled(&mut events),"lab cancelled");
+              if let Some(Err(e))=worker.latest_result.lock().ok().and_then(|mut x|x.take()){bail!("decoder worker: {e}");}
+              let progress=((phase-1)*960/16+(Instant::now().saturating_duration_since(start).as_millis() as u64).min(35000)*960/(16*35000)) as u32;
+              if let Some((done,enqueued,c,d,q,verified))=surface.offline_present(progress)?{
+                if enqueued>=warm&&enqueued<end{
+                  if verified{
+                    presented+=1;
+                    let latency=done.saturating_duration_since(enqueued).as_micros() as u64;
+                    if latency<=period{ontime+=1;}
+                    pipe.add(latency);claim.add(c);decode.add(d);queue.add(q);
+                    if let Some(at)=last_present{gaps.add(done.saturating_duration_since(at).as_micros() as u64);}
+                    last_present=Some(done);
+                  }else{unmatched+=1;}
                 }
-                let now=Instant::now();
-                // Drop one synthetic AU, invalidate the chain and withhold the
-                // next valid IDR for exactly the same minimum delay in both arms.
-                if loss.is_none()&&loss_index<LOSS_AT.len()&&now.saturating_duration_since(start)>=Duration::from_secs(LOSS_AT[loss_index]){
-                    loss_index+=1;injected+=1;
-                    worker.begin_resync();
-                    loss=Some(Loss{at:now,ready_at:now+IDR_DELAY,first_submit:None,method:0,prepare_us:0,kind:"INJECTED"});
-                    idx=0;next=now+IDR_DELAY;
+              }
+              let now=Instant::now();
+              if slot<total&&now<end{
+                // Rational source clock: no cumulative 30/60 Hz rounding drift.
+                // Periodic 10 ms late arrival, followed by normal next slot.
+                let nominal=start+Duration::from_micros(slot*1_000_000/u64::from(fps));
+                let due=nominal+Duration::from_micros(if burst&&slot%8==3{10_000}else{0});
+                if now>=due{
+                  let counted=slot>=first_measured;
+                  let au=&aus[slot as usize%aus.len()];
+                  let idr=au.clean_idr();
+                  if now.saturating_duration_since(nominal)>Duration::from_micros(period*2){
+                    if counted{late+=1;}
+                    if !waiting{worker.begin_resync();waiting=true;}
+                  }else if waiting&&(!idr||!worker.recovery_accepts(true)){
+                    if counted{gated+=1;}
+                  }else{
+                    let at=Instant::now();
+                    let measured=at>=warm&&at<end;
+                    if measured{attempted+=1;}
+                    let ok=worker.submit_access_unit(au.bytes.clone(),Some(period),idr,(slot as u32).wrapping_mul(90_000/fps),au.mask,Some((1280,720)),period);
+                    if ok{if measured{accepted+=1;}waiting=false;}
+                    else{if measured{rejects+=1;}worker.begin_resync();waiting=true;}
+                  }
+                  slot+=1;
                 }
-                if let Some(l)=loss.as_ref(){ensure!(now.saturating_duration_since(l.at)<Duration::from_secs(3),"recovery exceeded 3 seconds");}
-                if now>=next{
-                    let waiting=loss.as_ref().is_some_and(|l|l.first_submit.is_none());
-                    if !waiting||worker.recovery_accepts(true){
-                        let au=&aus[idx];let idr=au.clean_idr();
-                        if waiting{ensure!(idr,"recovery must resume on IDR");}
-                        let enqueue_at=Instant::now();
-                        rtp=rtp.wrapping_add(90_000/fps);
-                        let accepted=worker.submit_access_unit(au.bytes.clone(),Some(period),idr,rtp,au.mask,Some((1280,720)),period);
-                        if accepted{
-                            submitted+=1;
-                            if let Some(l)=loss.as_mut(){if l.first_submit.is_none(){
-                                l.first_submit=Some(enqueue_at);
-                                let (us,method)=worker.offline_prepare_info();l.method=method;l.prepare_us=us;
-                                next=enqueue_at;
-                            }}
-                            idx=(idx+1)%aus.len();
-                            next+=Duration::from_micros(period);
-                            // No giant catch-up bursts; record scheduler stalls.
-                            if now.saturating_duration_since(next)>Duration::from_micros(period*2){
-                                late_slots+=1;next=now+Duration::from_micros(period);
-                            }
-                        }else{
-                            queue_rejects+=1;
-                            ensure!(loss.is_none(),"queue rejected recovery IDR");
-                            extra+=1;worker.begin_resync();
-                            loss=Some(Loss{at:now,ready_at:now+IDR_DELAY,first_submit:None,method:0,prepare_us:0,kind:"QUEUE_FULL"});
-                            idx=0;next=now+IDR_DELAY;
-                        }
-                    }
-                }
-                // Same hardware worker and texture-ready signal, no login,
-                // no RTP/socket/remote encoder. Idle wait bounded to 1 ms.
-                if !output.has_pending(){std::thread::sleep(Duration::from_millis(1));}
+              }
+              if !output.has_pending(){std::thread::sleep(Duration::from_micros(500));}
             }
-            ensure!(loss.is_none(),"phase ended with unresolved recovery");
-            record(file,&format!("phase_counts,{name},submitted,{submitted},presented_after_warmup,{presented},unmatched,{unmatched},injected,{injected},extra_recoveries,{extra},recovered,{recovered},queue_rejects,{queue_rejects},late_slots,{late_slots}"))?;
-            for (metric,stats) in [("pipe",&mut pipe),("claim",&mut claim),("decoder_age",&mut decode),("queue",&mut queue),("interval",&mut gaps),("recovery",&mut recovery)]{
-                record(file,&format!("{name},{metric},{}",stats.summary()))?;
+            // Slots remaining at deadline are explicit source misses.
+            late+=total.saturating_sub(slot.max(first_measured));
+            record(file,&format!("counts,{name},{},{fps},{},{},{},{attempted},{accepted},{presented},{unmatched},{ontime},{rejects},{gated},{late},{},{},{}",if home{"HOME"}else{"CLOUD"},if burst{"BURST"}else{"CLEAN"},if early{"EARLY"}else{"RC4"},MEASURE*u64::from(fps),metrics::METRICS.decoded.load(Relaxed).saturating_sub(d0),metrics::OUTPUT_REPLACEMENTS.load(Relaxed).saturating_sub(r0),metrics::METRICS.resyncs.load(Relaxed).saturating_sub(s0)))?;
+            for (metric,stats) in [("pipe",&mut pipe),("claim",&mut claim),("decoder_age",&mut decode),("queue",&mut queue),("interval",&mut gaps)]{
+              record(file,&format!("stats,{name},{metric},{}",stats.summary()))?;
             }
+            Ok(())
+          })();
+          surface.detach_direct_video_output();
+          drop(worker);
+          result?;
         }
-        Ok(())
-    })();
-    surface.detach_direct_video_output();
-    drop(worker);
-    result
+       }
+      }
+    }
+    Ok(())
 }

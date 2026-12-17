@@ -456,7 +456,7 @@ pub(crate) fn rc_floor(base:u64,period:u64,seq:u64,queued:usize,age:u64,idr:bool
  if !enabled||idr||seq<16{return base;}
  let pct=match period{16667=>if home&&seq<60&&!(queued>=1&&age>=period){75}else{60},33333 if matches!(raw,Some(27000..=40000))=>75,_=>return base};base.min(period*pct/100)
 }
- pub(crate) fn rc_pull_delay(home:bool)->u64{if home{2000}else{1000}}
+ pub(crate) fn rc_pull_delay(home:bool)->u64{if b464_early_pull(){if home{500}else{0}}else if home{2000}else{1000}}
  impl HomeInternalPull{
  pub(crate) fn rc60(&self,home:bool,seq:u64,pending:usize,period:u64,raw:Option<u64>,age:u64,queued:usize)->Option<(u64,bool)>{if period!=16667{return None;}let delay=rc_pull_delay(home);if seq>=16&&pending>=3{return Some((if pending>=4{0}else{delay},false));}(seq>=32&&seq>=self.next&&pending==2&&matches!(raw,Some(13000..=20000))&&pull_budget(period,age,queued,delay)).then_some((delay,true))}
  pub(crate) fn rc30(&self,seq:u64,pending:usize,period:u64,raw:Option<u64>,phase:u64,age:u64,queued:usize)->Option<(u64,bool)>{if period!=33333||seq<32||seq<self.next||pending!=1||!matches!(raw,Some(27000..=40000)){return None;}let delay=16000u64.saturating_sub(phase);pull_budget(period,age,queued,delay).then_some((delay,true))}
@@ -500,6 +500,7 @@ impl Rc30Pull{
   let lane=if pending>=2{&self.drain}else{&self.single};
   if seq<lane.next{w.backoff_block+=1;return None;}
   let target=if pending>=2{if lane.late{16000u64}else{8000u64}}else if lane.late{20000u64}else{16000u64};
+  let target=if b464_early_pull(){target.saturating_sub(4000)}else{target};
   let delay=target.saturating_sub(phase);
   if !pull_budget(period,age,queued,delay){w.budget_block+=1;return None;}
   if pending>=2{w.planned_drain+=1;}else{w.planned_single+=1;}Some((delay,true))
@@ -540,3 +541,8 @@ impl Rc30Pull{
   assert_eq!(p.window.input_block,5);assert_eq!(p.window.budget_block,5);
  }
 }
+
+// Lab-only switch; default false in every ordinary streaming session.
+static B464_EARLY_PULL:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn b464_set_early_pull(v:bool){B464_EARLY_PULL.store(v,std::sync::atomic::Ordering::Release);}
+fn b464_early_pull()->bool{B464_EARLY_PULL.load(std::sync::atomic::Ordering::Acquire)}
