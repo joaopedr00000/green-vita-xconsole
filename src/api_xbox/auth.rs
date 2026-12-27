@@ -536,10 +536,20 @@ impl MsalAuth {
         .await
     }
 
+    // Coarse connection country only, queried after explicit rejection.
+    // No Xbox token, precise location, or persisted IP.
+    async fn lookup_country()->Option<String>{
+        let client=Client::builder().timeout(Duration::from_secs(3)).redirect(reqwest::redirect::Policy::none()).build().ok()?;
+        let response=client.get("https://www.cloudflare.com/cdn-cgi/trace").send().await.ok()?.error_for_status().ok()?;
+        if response.content_length().is_some_and(|n|n>4096){return None;}
+        super::auth_retry::trace_country(&response.text().await.ok()?)
+    }
+
     async fn streaming_token(
         &self,
         gssv_token: &str,
         offering: &str,
+        country_cache: &tokio::sync::OnceCell<Option<String>>,
     ) -> Result<EndpointCredentials> {
         let body = serde_json::json!({
             "token": gssv_token,
@@ -571,23 +581,36 @@ impl MsalAuth {
             .await.with_context(|| format!("{label} request failed"))?;
         let response = if response.status().as_u16() == 403 {
             let error = response.json::<serde_json::Value>().await.ok();
-            let Some(hint) = error.as_ref().and_then(|e| super::auth_retry::regional_retry_hint(offering, 403, e)) else {
-                bail!("{label} rejected with 403 Forbidden");
-            };
-            crate::diagnostics::step("cloud_country_fallback", "INVALID_COUNTRY_RETRY");
-            // Exactly one retry for this offering; never send the hint on OAuth,
-            // XSTS, xHome, session/ICE traffic or to a redirected destination.
-            let retry_client = Client::builder()
-                .timeout(REQUEST_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build().context("cloud country fallback client")?;
-            let mut retry = retry_client.post(&url).json(&body).header("X-Forwarded-For", hint);
-            for (key, value) in headers { retry = retry.header(*key, *value); }
-            let result = self.send_startup_request(retry, "cloud_country_fallback", false).await?;
-            if result.status().is_success() {
-                crate::diagnostics::step("cloud_country_fallback", "ACCEPTED");
+            if !error.as_ref().is_some_and(|e|super::auth_retry::regional_retry_allowed(offering,403,e)){bail!("{label} rejected with 403 Forbidden");}
+            let country=country_cache.get_or_init(||Self::lookup_country()).await;
+            let candidates=country.as_deref().map(super::auth_retry::nearby_region_hints).unwrap_or(&[]);
+            if candidates.is_empty(){
+                crate::diagnostics::step("cloud_country_fallback","NO_NEARBY_COUNTRY");
+                bail!("{label} rejected with 403 InvalidCountry; nearby supported market unavailable");
             }
-            result
+            let retry_client=Client::builder().timeout(REQUEST_TIMEOUT).redirect(reqwest::redirect::Policy::none()).build().context("cloud country fallback client")?;
+            // At most two nearby attempts per offering, second only on exact
+            // InvalidCountry. No redirect, transport retry or gameplay header.
+            for hint in candidates{
+                crate::diagnostics::step("cloud_country_fallback",hint.market);
+                let mut retry=retry_client.post(&url).json(&body).header("X-Forwarded-For",hint.ip);
+                for (key,value) in headers{retry=retry.header(*key,*value);}
+                let result=self.send_startup_request(retry,"cloud_country_fallback",false).await?;
+                let status=result.status();
+                if status.is_success(){
+                    let token:StreamingTokenResponse=result.json().await.with_context(||format!("failed to decode {label} response"))?;
+                    let mut credentials=token.into_credentials()?;
+                    if let Some(host)=super::auth_retry::near_market_host(hint.market,&credentials.default_host,credentials.regions.iter().map(|r|(r.name.as_str(),r.host.as_str()))){
+                        credentials.host=host.to_owned();
+                        crate::diagnostics::step("cloud_country_fallback","NEARBY_ADVERTISED_HOST");
+                    }else{crate::diagnostics::step("cloud_country_fallback","SERVICE_DEFAULT_HOST");}
+                    return Ok(credentials);
+                }
+                if status.as_u16()!=403{bail!("{label} rejected with {status}");}
+                let error=result.json::<serde_json::Value>().await.ok();
+                if !error.as_ref().is_some_and(|e|super::auth_retry::regional_retry_allowed(offering,403,e)){bail!("{label} rejected with 403 Forbidden");}
+            }
+            bail!("{label} rejected with 403 InvalidCountry after nearby regional retries");
         } else { response };
         let status = response.status();
         if !status.is_success() { bail!("{label} rejected with {status}"); }
@@ -616,13 +639,14 @@ impl MsalAuth {
             .await?
             .token;
 
-        let home = self.streaming_token(&gssv_token, "xhome").await?;
+        let country_cache=tokio::sync::OnceCell::new();
+        let home = self.streaming_token(&gssv_token, "xhome", &country_cache).await?;
 
         crate::diagnostics::step("authentication", "XSTS_OK");
         crate::diagnostics::step("xgpuconsole_token", "ATTEMPTING");
         // Silently probe the console offering. A refusal must never prevent the
         // unmodified xgpuweb / xgpuwebf2p flow from authenticating.
-        let console_cloud = match self.streaming_token(&gssv_token, "xgpuconsole").await {
+        let console_cloud = match self.streaming_token(&gssv_token, "xgpuconsole", &country_cache).await {
             Ok(credentials) => {
                 crate::diagnostics::step("xgpuconsole_token", "ACCEPTED_NOT_HARDWARE_PROOF");
                 eprintln!("xgpuconsole token accepted; console session is not yet validated");
@@ -635,8 +659,8 @@ impl MsalAuth {
             }
         };
 
-        let primary = self.streaming_token(&gssv_token, "xgpuweb").await;
-        let f2p = self.streaming_token(&gssv_token, "xgpuwebf2p").await;
+        let primary = self.streaming_token(&gssv_token, "xgpuweb", &country_cache).await;
+        let f2p = self.streaming_token(&gssv_token, "xgpuwebf2p", &country_cache).await;
 
         let (cloud, cloud_f2p) = match (primary, f2p) {
             (Ok(cloud), f2p) => (cloud, f2p.ok()),
