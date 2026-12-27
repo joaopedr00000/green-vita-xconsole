@@ -29,3 +29,35 @@ mod tests{
         for status in [400,401,403,404,405,501]{assert_eq!(retry_delay_ms(1,Some(status),None),None);}
     }
 }
+
+// RC5: only Microsoft's explicit cloud login geographic rejection qualifies.
+// The documented compatibility hint is not a proxy, VPN, or entitlement override.
+pub(crate) fn regional_retry_hint(offering: &str, status: u16, error: &serde_json::Value) -> Option<&'static str> {
+    if matches!(offering, "xgpuweb" | "xgpuwebf2p") && status == 403
+        && error.get("code").and_then(serde_json::Value::as_str) == Some("InvalidCountry") {
+        Some("169.150.198.66")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod regional_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_explicit_unsupported_cloud_country() {
+        for offering in ["xgpuweb", "xgpuwebf2p"] {
+            assert!(regional_retry_hint(offering, 403, &json!({"code":"InvalidCountry","statusCode":403})).is_some());
+        }
+        for offering in ["xhome", "xgpuconsole", "unknown"] {
+            assert_eq!(regional_retry_hint(offering, 403, &json!({"code":"InvalidCountry"})), None);
+        }
+        for status in [200, 400, 401, 404, 429, 500, 503] {
+            assert_eq!(regional_retry_hint("xgpuweb", status, &json!({"code":"InvalidCountry"})), None);
+        }
+        for error in [json!({}), json!(null), json!({"message":"InvalidCountry"}), json!({"code":"OfferingAccessDenied"}), json!({"code":"DeviceTypeNotAllowed"}), json!({"code":"InvalidCountryOther"}), json!({"code":403})] {
+            assert_eq!(regional_retry_hint("xgpuweb", 403, &error), None);
+        }
+    }
+}

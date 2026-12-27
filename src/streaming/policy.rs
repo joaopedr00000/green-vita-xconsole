@@ -418,3 +418,23 @@ pub fn home_b463_fast_nack(since_us:Option<u64>,rtt_us:Option<u64>,jitter_us:u64
 
 // B469: cap synchronous render wait, preserving frequent runtime servicing.
 pub const NATIVE_RENDER_WAIT_MAX_US:u64=2_000;
+
+// RC5: B469 won the measured 30 fps mean/claim; 60 fps and unknown
+// cadence retain RC4's asynchronous wait until separately validated.
+pub fn native_render_wake_for_cadence(source_fps: Option<f64>) -> bool {
+    source_fps.is_some_and(|fps| fps.is_finite() && (24.0..=35.0).contains(&fps))
+}
+#[cfg(test)]
+mod rc5_render_wake_tests {
+    use super::*;
+    #[test]
+    fn native_only_at_measured_30fps() {
+        for fps in [24.0, 29.97, 30.0, 35.0] {
+            assert!(native_render_wake_for_cadence(Some(fps)));
+        }
+        for fps in [0.0, 23.0, 35.01, 50.0, 59.94, 60.0, 120.0, f64::NAN, f64::INFINITY] {
+            assert!(!native_render_wake_for_cadence(Some(fps)));
+        }
+        assert!(!native_render_wake_for_cadence(None));
+    }
+}

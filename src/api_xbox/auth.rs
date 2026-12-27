@@ -551,15 +551,48 @@ impl MsalAuth {
         } else {
             &[("x-gssv-client", "XboxComBrowser")]
         };
-        let response: StreamingTokenResponse = self
-            .post_json(
+        let label = format!("streaming token (offering {offering})");
+        // Remote Play and the optional console offering retain their original flows.
+        if !matches!(offering, "xgpuweb" | "xgpuwebf2p") {
+            let response: StreamingTokenResponse = self.post_json(
                 format!("https://{offering}.gssv-play-prod.xboxlive.com/v2/login/user"),
-                headers,
-                &body,
-                &format!("streaming token (offering {offering})"),
-            )
-            .await?;
+                headers, &body, &label,
+            ).await?;
+            return response.into_credentials();
+        }
 
+        let url = format!("https://{offering}.gssv-play-prod.xboxlive.com/v2/login/user");
+        let stage = if offering == "xgpuweb" { "auth_cloud" } else { "auth_f2p" };
+        // Always try the real connection first. No country-detection service, saved
+        // spoof preference, or additional headers in the successful normal path.
+        let mut request = self.client.post(&url).json(&body);
+        for (key, value) in headers { request = request.header(*key, *value); }
+        let response = self.send_startup_request(request, stage, offering == "xgpuweb")
+            .await.with_context(|| format!("{label} request failed"))?;
+        let response = if response.status().as_u16() == 403 {
+            let error = response.json::<serde_json::Value>().await.ok();
+            let Some(hint) = error.as_ref().and_then(|e| super::auth_retry::regional_retry_hint(offering, 403, e)) else {
+                bail!("{label} rejected with 403 Forbidden");
+            };
+            crate::diagnostics::step("cloud_country_fallback", "INVALID_COUNTRY_RETRY");
+            // Exactly one retry for this offering; never send the hint on OAuth,
+            // XSTS, xHome, session/ICE traffic or to a redirected destination.
+            let retry_client = Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .build().context("cloud country fallback client")?;
+            let mut retry = retry_client.post(&url).json(&body).header("X-Forwarded-For", hint);
+            for (key, value) in headers { retry = retry.header(*key, *value); }
+            let result = self.send_startup_request(retry, "cloud_country_fallback", false).await?;
+            if result.status().is_success() {
+                crate::diagnostics::step("cloud_country_fallback", "ACCEPTED");
+            }
+            result
+        } else { response };
+        let status = response.status();
+        if !status.is_success() { bail!("{label} rejected with {status}"); }
+        let response: StreamingTokenResponse = response.json().await
+            .with_context(|| format!("failed to decode {label} response"))?;
         response.into_credentials()
     }
 
