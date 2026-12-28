@@ -135,13 +135,29 @@ pub(crate) fn initialize() {
             let retention_ok=archive::prune(&dir,"session","",epoch).is_ok();
             let mut boot=open(0).ok();
             if let Some(a)=boot.as_mut(){
-                let status=if retention_ok{"7D_KEEP10_STARTUP_OK"}else{"STARTUP_PRUNE_FAILED"};
+                let status=if retention_ok{"2D_STARTUP_OK"}else{"STARTUP_PRUNE_FAILED"};
                 let _=a.record("log_retention",status,&format!("log_retention: {status}"));
                 let _=a.flush();
             }
             let mut active:Option<archive::Archive>=None;
             let mut sequence=0u64;
-            while let Ok(first)=rx.recv(){
+            let mut last_prune=Instant::now();
+            loop{
+                // Expire inactive pairs even if the app remains open.
+                if last_prune.elapsed()>=Duration::from_secs(3600){
+                    let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+                    let boot_stem=boot.as_ref().map_or("",|a|a.stem());
+                    let session_stem=active.as_ref().map_or("",|a|a.stem());
+                    let boot_ok=archive::prune(&dir,"boot",boot_stem,now).is_ok();
+                    let session_ok=archive::prune(&dir,"session",session_stem,now).is_ok();
+                    if !boot_ok || !session_ok {LOG_STATUS.store(2,Ordering::Relaxed);}
+                    last_prune=Instant::now();
+                }
+                let first=match rx.recv_timeout(Duration::from_secs(60)){
+                    Ok(event)=>event,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
+                };
                 for event in std::iter::once(first).chain(rx.try_iter().take(QUEUE_CAPACITY)){
                     sequence=sequence.saturating_add(1);
                     let mut ok=true;

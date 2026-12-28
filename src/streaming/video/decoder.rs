@@ -217,7 +217,6 @@ impl PublicDecoder {
 
             let output_ptr = direct_target.ptr as *mut u8;
             let quality=direct_target.quality;
-            if internal::enabled()&&quality==crate::settings::VideoQuality::HighFidelity{bail!("B439 internal decoder supports BGR565 and experimental NV12 only");}
             let yuv=quality==crate::settings::VideoQuality::LowLatency;
             let bpp=quality.bytes_per_pitch_pixel();
             let output_pitch=direct_target.pitch/bpp;

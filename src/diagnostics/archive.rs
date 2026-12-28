@@ -1,7 +1,6 @@
 //! B383 session archive; all filesystem operations are on the diagnostic writer.
 use std::{fs::{self,File,OpenOptions},io::{self,Write},path::{Path,PathBuf}};
-const KEEP:usize=10;
-const RETENTION_MS:u128=7*24*60*60*1000;
+const RETENTION_MS:u128=2*24*60*60*1000;
 const MIN_VALID_EPOCH:u128=1_577_836_800_000; // 2020-01-01, guard unset RTC
 fn expired(stem:&str,now:u128)->bool{
     let Some(epoch)=stem.split('-').nth(1).and_then(|s|s.parse::<u128>().ok())else{return false;};
@@ -24,18 +23,19 @@ pub(crate) fn prune(dir:&Path,kind:&str,active:&str,now:u128)->io::Result<()>{
  }
  stems.sort_unstable();
  stems.dedup();
- // Count archive pairs once, preserve the active stem regardless of RTC.
- // Old or orphaned benchmark files follow exactly the same retention rule.
- let mut keep=Vec::with_capacity(KEEP);
- if !active.is_empty(){keep.push(active.to_owned());}
- for stem in stems.iter().rev(){if stem!=active&&!expired(stem,now)&&keep.len()<KEEP{keep.push(stem.clone());}}
- for stem in stems{if keep.contains(&stem){continue;}
+ // Preserve active files and every recent archive, including orphan benchmarks.
+ // An unset or future clock never removes logs by age.
+ for stem in stems{if stem==active || !expired(&stem,now){continue;}
   for suffix in [".benchmark.txt",".txt"]{
    let path=dir.join(format!("{stem}{suffix}"));
    match fs::symlink_metadata(&path){Ok(m) if m.file_type().is_file()=>fs::remove_file(path)?,Ok(_)=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
   }
  }
  Ok(())
+}
+// Keep lifecycle, failures, core metrics, cadence, and 60-second benchmarks.
+fn noisy_stage(stage:&str)->bool{
+ matches!(stage,"decoder_call_classes"|"decoder_pacing"|"decoder_au_normalization"|"b394_integrity_window"|"b429_recovery_60"|"b393_home_catchup"|"b438_internal_window"|"b451_pull30_window"|"latency_lab"|"opennow_lab"|"audio_refill"|"input_metrics"|"decoder_probe_delays"|"b459_present_gap")
 }
 #[derive(Default)]
 struct Totals{windows30:u64,windows60:u64,windows_other:u64,matched:u64,calls:u64,pictures:u64,empty:u64,errors:u64,skipped:u64,probes:u64,probe_pictures:u64,probe_empty:u64,probe_skipped:u64,benchmarks:u64}
@@ -71,8 +71,10 @@ impl Archive{
   }
   Err(io::Error::new(io::ErrorKind::AlreadyExists,"archive collisions"))
  }
+ pub fn stem(&self)->&str{&self.stem}
  pub fn record(&mut self,stage:&str,result:&str,line:&str)->io::Result<()>{
   self.totals.observe(stage,result);
+  if noisy_stage(stage){return Ok(());}
   if self.bytes>=MAX_BYTES{
    if !self.limited{writeln!(self.file,"archive_limit: detailed records capped at 8MiB; summary and benchmarks continue")?;self.limited=true;}
    return Ok(());
@@ -112,6 +114,8 @@ impl Archive{
   for s in [&fresh,&active,&future]{assert!(dir.join(format!("{s}.txt")).exists());}
   assert!(dir.join("settings.json").exists());assert!(dir.join("b461-offline-lab.csv").exists());
   assert!(!expired(&old,0));assert!(!expired(&future,now));
+  assert_eq!(RETENTION_MS,172_800_000);
+  assert!(noisy_stage("decoder_pacing"));assert!(!noisy_stage("stream_metrics"));assert!(!noisy_stage("decoder_cadence"));
   fs::remove_dir_all(dir).unwrap();
  }
  #[test]fn sessions_benchmarks_and_retention(){
@@ -125,7 +129,7 @@ impl Archive{
    a.finish("NORMAL",0).unwrap();
    if n==12{let v=fs::read_to_string(&a.path).unwrap();assert!(v.contains("cadence=30"));assert!(v.contains("pull_calls=3 pull_pictures=2"));assert!(v.contains("archive_end: NORMAL"));}
   }
-  let count=fs::read_dir(&dir).unwrap().filter_map(Result::ok).filter(|x|x.file_name().to_string_lossy().ends_with(".benchmark.txt")).count();assert_eq!(count,10);
+  let count=fs::read_dir(&dir).unwrap().filter_map(Result::ok).filter(|x|x.file_name().to_string_lossy().ends_with(".benchmark.txt")).count();assert_eq!(count,12);
   assert!(dir.join("settings.json").exists());assert!(dir.join("connection-status-b382.txt").exists());
   let a=Archive::open(&dir,123,12,"383","redacted").unwrap();assert!(a.stem.ends_with("r001"));
   fs::remove_dir_all(dir).unwrap();

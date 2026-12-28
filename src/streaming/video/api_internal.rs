@@ -3,7 +3,6 @@ use super::memory::CdramBlock;
 use anyhow::{Result,ensure};
 use std::{ffi::c_void,sync::{OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}},time::Instant};
 use vitasdk_sys::*;
-const PUBLIC_MARKER:&str="ux0:data/green-vita/b438-public-decoder";
 // B457: optional native low delay on the existing internal Mode80 backend.
 // Marker restores the exact B456 initialization path on next launch.
 const LOW_DELAY_OFF:&str="ux0:data/green-vita/b457-low-delay-off";
@@ -32,15 +31,10 @@ pub(super) fn apply_low_delay(){
  LOW_DELAY_ACTIVE.store(rc==0,Ordering::Release);
  crate::diagnostics::step("b457_low_delay",if rc==0{"MODE2_ACCEPTED_INTERNAL_MODE80"}else{"MODE2_REJECTED_BASELINE"});
 }
-static INTERNAL:OnceLock<bool>=OnceLock::new();
 static BUSY:AtomicBool=AtomicBool::new(false);
 static POISONED:AtomicBool=AtomicBool::new(false);
-pub(crate) fn enabled()->bool{*INTERNAL.get_or_init(||!std::path::Path::new(PUBLIC_MARKER).exists())}
-pub(crate) fn next_enabled()->bool{!std::path::Path::new(PUBLIC_MARKER).exists()}
-pub(crate) fn toggle_next()->Result<()>{
- if next_enabled(){let mut f=std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(PUBLIC_MARKER)?;use std::io::Write;f.write_all(b"public\n")?;f.sync_all()?;}
- else{std::fs::remove_file(PUBLIC_MARKER)?;}Ok(())
-}
+// Internal Mode80 is the only supported backend. Ignore old public markers.
+pub(crate) const fn enabled()->bool{true}
 pub(super) struct Lease;
 impl Lease{pub(super) fn acquire()->Result<Self>{
  ensure!(!POISONED.load(Ordering::Acquire),"AVCDEC cleanup failed; restart GreenVita");

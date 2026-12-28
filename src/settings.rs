@@ -41,7 +41,7 @@ pub enum VideoQuality {
     HighFidelity = 2,
 }
 impl VideoQuality {
-    pub const ALL: [Self;3] = [Self::Stable, Self::LowLatency, Self::HighFidelity];
+    pub const ALL: [Self;2] = [Self::LowLatency, Self::HighFidelity];
     pub const fn name(self) -> &'static str {
         match self { Self::Stable=>"BGR565", Self::LowLatency=>"NV12", Self::HighFidelity=>"RGBA8888" }
     }
@@ -61,10 +61,10 @@ impl VideoQuality {
 static REQUESTED_VIDEO_QUALITY:AtomicU8=AtomicU8::new(1);
 // 255 means no renderer has reported an effective format yet.
 static EFFECTIVE_VIDEO_QUALITY:AtomicU8=AtomicU8::new(255);
-pub(crate) fn set_video_quality(v:VideoQuality){REQUESTED_VIDEO_QUALITY.store(v as u8,Ordering::Release);EFFECTIVE_VIDEO_QUALITY.store(255,Ordering::Release);}
+pub(crate) fn set_video_quality(v:VideoQuality){let v=if v==VideoQuality::Stable{VideoQuality::LowLatency}else{v};REQUESTED_VIDEO_QUALITY.store(v as u8,Ordering::Release);EFFECTIVE_VIDEO_QUALITY.store(255,Ordering::Release);}
 pub(crate) fn requested_video_quality()->VideoQuality{match REQUESTED_VIDEO_QUALITY.load(Ordering::Acquire){0=>VideoQuality::Stable,2=>VideoQuality::HighFidelity,_=>VideoQuality::LowLatency}}
 pub(crate) fn record_video_quality(v:VideoQuality){EFFECTIVE_VIDEO_QUALITY.store(v as u8,Ordering::Release);}
-pub(crate) fn video_quality_fallback()->bool{EFFECTIVE_VIDEO_QUALITY.load(Ordering::Acquire)==0 && requested_video_quality()!=VideoQuality::Stable}
+pub(crate) fn video_quality_fallback()->bool{EFFECTIVE_VIDEO_QUALITY.load(Ordering::Acquire)==VideoQuality::LowLatency as u8 && requested_video_quality()==VideoQuality::HighFidelity}
 static ACTIVE_STREAM_PROFILE: AtomicU8 = AtomicU8::new(2);
 // Hardware-tested Extreme policy is universal, independent of saved settings.
 pub(crate) const fn latency_mode()->u8{crate::streaming::policy::UNIVERSAL_LATENCY_MODE}
@@ -279,6 +279,7 @@ impl Settings {
                 if let Ok(mut settings) = serde_json::from_str::<Self>(&data) {
                     if settings.control_map.iter().any(|v| *v > 16) { settings.control_map = crate::streaming::input::default_control_map(); }
                     settings.native_deadzone_percent = settings.native_deadzone_percent.min(20);
+                    if settings.video_quality==VideoQuality::Stable{settings.video_quality=VideoQuality::LowLatency;}
                     return settings;
                 }
             }
