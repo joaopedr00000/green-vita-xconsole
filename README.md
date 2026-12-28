@@ -130,9 +130,12 @@ for its complete command reference.
 
 ### 3. Build the VPK
 
-From the GreenVita repository:
+The default `master` branch is older than this release. Check out the release tag to build the exact 0.3.10 source:
 
 ```sh
+git clone https://github.com/joaopedr00000/green-vita-xconsole.git
+cd green-vita-xconsole
+git checkout v0.3.10
 make vpk
 ```
 
