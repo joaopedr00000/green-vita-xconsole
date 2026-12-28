@@ -21,12 +21,27 @@
 > Local console streaming has not been tested because I do not have a modern
 > Xbox console available for validation.
 
+## GreenVita 0.3.10
+
+[Download the latest release](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.10) · [Release source](https://github.com/joaopedr00000/green-vita-xconsole/tree/v0.3.10) · [Release notes](https://github.com/joaopedr00000/green-vita-xconsole/blob/v0.3.10/docs/releases/v0.3.10-final-b472.md)
+
+- Xbox Cloud Gaming with an experimental Xbox One offering and the original web offering as fallback. Remote Play / xHome support is present, but requires additional real-console validation.
+- 720p stream input and 960×544 Vita output. H.264 uses the internal Mode80 decoder; NV12 is the default. **RGBA8888 with Internal is experimental and has not yet been validated on a physical Vita**. If RGBA texture allocation fails, the app falls back to NV12; if decoding fails, select NV12 manually.
+- Automatic adaptive 30/60 FPS cadence, Hybrid Pull recovery and native frame-ready wake, with the low-latency policies from RC5. This adapts to the source; it does not force a game to run at 60 FPS.
+- Cloud-region compatibility: the original connection is tried first. Only an explicit `InvalidCountry` response can trigger an approximate country lookup and a nearby-region retry. This does not change the real IP or guarantee access, region selection, or lower latency. Regional fallback remains experimental and needs tests in unsupported countries.
+- Simplified diagnostics and 60-second benchmarks are stored in `ux0:data/green-vita/diagnostics-sessions/`. Inactive session and boot archives older than 48 hours are removed at startup and checked periodically while the app is running. A correct Vita system clock is required; active files are preserved.
+- Installation from the VPK and compatible in-app updates. See the release notes for known limitations.
+
+### Performance reference
+
+The supplied **B471 / RC5** physical-Vita logs recorded a weighted local video-pipeline mean of **16.29 ms at 30 FPS** (10 one-minute windows) and **16.95 ms at 60 FPS** (15 windows). These are reference results from RC5, not a new measurement of the final B472 package or full button-to-screen latency. Sessions were not controlled A/B tests; frame-time spikes and dropped frames were also observed. Performance depends on the game, server and connection.
+
 ## Install
 
 You need a homebrew-enabled PS Vita with VitaShell and an Xbox account that has
 access to Xbox Cloud Gaming.
 
-1. Download `green-vita.vpk` from the [latest official release](https://github.com/joaopedr00000/green-vita-xconsole/releases/latest). [v0.3.6](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.6) remains available for rollback. For the transition from 0.3.7 or 0.3.8 betas, install the full 0.3.8 VPK once using VitaShell (the old updater expects two engines). Future compatible updates use the new single-engine updater.
+1. Download `green-vita.vpk` from [GreenVita v0.3.10](https://github.com/joaopedr00000/green-vita-xconsole/releases/tag/v0.3.10). Keep a previous compatible VPK if you need to roll back. If migrating from an older dual-engine build, install the full VPK using VitaShell.
 2. Transfer the VPK to the Vita.
 3. Install it with VitaShell.
 4. Launch GreenVita and complete the device-code sign-in.
@@ -41,23 +56,23 @@ This fork keeps the original GreenVita interface, settings, controller support, 
 
 The original source project is [Day-OS/green-vita](https://github.com/Day-OS/green-vita). This fork includes the extra console-offering experiment and optional adaptive streaming profiles (6/10/15 Mbps requested RTCP REMB), video jitter diagnostics, adaptive audio buffering and manual session restart. Console-only games are not confirmed playable.
 
-## 0.3.8 — Modern-only, adaptive 30 FPS decoder recovery
+## Previous releases\n\nThe sections below describe historical versions and their behavior, not the current release.\n\n### 0.3.8 — Modern-only, adaptive 30 FPS decoder recovery
 
 Build 386 retains the physical Vita-tested B385 streaming policy: latency-weighted AVCDEC pulls at 12–16 ms for confirmed 30 FPS, guarded 60 FPS pulls, 720p input and direct BGR565 output. Session archives and separate cadence-specific benchmarks are in `ux0:data/green-vita/diagnostics-sessions/`. The bundled Legacy executable and switch menu are removed; old data is preserved. The single-engine direct-update format is V2. One manual VPK installation is required to cross from earlier dual-engine builds. B385 reference local pipeline averages: 67.14 ms at 30 FPS and 46.48 ms at 60 FPS, not end-to-end latency. See [release notes](docs/releases/v0.3.8.md).
 
-## 0.3.7 — Global AVCDEC Pull
+### 0.3.7 — Global AVCDEC Pull
 
 Automatic hardware-decoder empty-unit pulls are enabled in every Modern streaming profile, with the original Beta 6 policy, frame identity checks and automatic fault protection. No user toggle. The 720p input, direct 544p BGR565 output, CDRAM-first allocation and Beta 5 cadence are unchanged. Beta 6 physical Vita feedback confirmed improved perceived responsiveness without visible quality loss; available logs show repeated recovery to two pending pictures. Offline B410 60 FPS long replay: 52.13 ms to 37.23 ms mean decoder arrival age. These are not full input-to-screen latency figures. The built-in updater and xHome control-profile corrections are included. Original Legacy engine remains available. See [full release notes](docs/releases/v0.3.7.md).
 
-## 0.3.5 Final — Adaptive 30/60 FPS pacing
+### 0.3.5 Final — Adaptive 30/60 FPS pacing
 
 Native 720p AVCDEC output to three guarded BGR565 textures; GPU scales to the Vita screen. B4/B5 pacing and B6 cadence hysteresis, original RTP-derived PTS/DTS, one reference and PHYCONT_NC preferred. The beta capture, fixed-output CPU copy, regular-PTS option and startup trace are excluded. Physical Vita reference benchmarks: B4 150.16 ms at 30 FPS versus 319.51 ms in v0.3.4; B5 80.44 ms at 60 FPS versus 100.32 ms in v0.3.4. These are local pipeline measurements from prior betas, not fresh final-VPK benchmarks; four-frame retention remains. See [release notes](docs/releases/v0.3.5.md).
 
-## 0.3.4 Final — Public decoder and verified frame timing
+### 0.3.4 Final — Public decoder and verified frame timing
 
 Based on the physical Vita-tested Build 18, with bounded diagnostic retention from Build 19, proactive decoder recreation disabled, and the installed-version update notification corrected. Single-picture Public H.264 decoding, three BGR565 textures, 64-byte zeroed input padding and returned-picture PTS correlation. The 60-second Build 18 benchmarks reported 90.14 ms and 102.53 ms mean local pipeline latency; not button-to-photon. The final package is rebuilt for the release corrections; these are reference measurements, not new measurements of the final VPK. See [release notes in English, Portuguese and Spanish](docs/releases/v0.3.4.md).
 
-## 0.3.3 Final — Extreme latency update
+### 0.3.3 Final — Extreme latency update
 
 **Front touch update:** the fourth per-game setting moves L3/R3 to the lower half of the front touchscreen, leaving the lower rear panel free. Upper rear mapping remains configurable. The original 0.3.3 package is preserved as a rollback asset in the same release. No version bump or streaming pipeline changes.
 
