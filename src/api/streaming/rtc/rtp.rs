@@ -468,7 +468,9 @@ impl VideoRtp {
         // so do not continue dependent pictures on an uncertain chain.
         // No added reorder wait. The previous good image remains displayed.
         if worker.integrity_enabled(){
-            worker.begin_resync();self.waiting_for_keyframe=true;self.needs_clean_idr=true;self.damage_score=0;
+            // Internal: do not wipe the generation. The next clean IDR stays admissible.
+            if worker.automatic_recovery(){worker.hold_for_clean_idr();}else{worker.begin_resync();}
+            self.waiting_for_keyframe=true;self.needs_clean_idr=true;self.damage_score=0;
             crate::diagnostics::step("b394_reference_loss","INCOMPLETE_OR_INVALID_AU_WAIT_CLEAN_IDR");
             return;
         }
@@ -492,7 +494,7 @@ impl VideoRtp {
             return;
         }
 
-        worker.begin_resync();
+        if worker.automatic_recovery(){worker.hold_for_clean_idr();}else{worker.begin_resync();}
         self.waiting_for_keyframe = true;
         self.needs_clean_idr=true;
         self.damage_score = 0;

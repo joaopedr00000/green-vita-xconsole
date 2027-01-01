@@ -222,10 +222,10 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
 fn video_quality_description(v:VideoQuality,pt:bool)->&'static str{match(v,pt){
  (VideoQuality::Stable,true)=>"Formato comprovado: prioriza estabilidade; pode reduzir a precisão de cores e degradês.",
  (VideoQuality::LowLatency,true)=>"NV12: menor memória e baixa latência interna. Desliga as frequências de desempenho. Não muda a taxa de quadros.",
- (VideoQuality::HighFidelity,true)=>"RGBA8888 funcional: melhor cor e degradê, decoder público estável. Liga as frequências de desempenho.",
+ (VideoQuality::HighFidelity,true)=>"RGBA8888 funcional: melhor cor e degradê, decoder interno. Liga as frequências de desempenho.",
  (VideoQuality::Stable,false)=>"Proven format: prioritizes stability; colors and gradients may lose precision.",
  (VideoQuality::LowLatency,false)=>"NV12: lower texture memory and internal low delay. Disables performance clocks. Does not change frame rate.",
- (VideoQuality::HighFidelity,false)=>"Functional RGBA8888: better color and gradients, stable public decoder. Enables performance clocks."
+ (VideoQuality::HighFidelity,false)=>"Functional RGBA8888: better color and gradients, internal decoder. Enables performance clocks."
 }}
 fn host_text(i18n:&I18n,id:&'static str,host:&str)->String{let mut args=FluentArgs::new();args.set("host",arg_string(host));i18n.text_with(id,args)}
 

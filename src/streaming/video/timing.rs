@@ -405,6 +405,19 @@ pub(crate) fn b429_recovery_60_floor(base:u64,period:u64,seq:u64,queued:usize,ag
 }
 /// Last clean IDR already queued, else 0. Never skip that IDR or frames after it.
 pub(crate) fn idr_catchup_start(clean_idr:&[bool])->usize{clean_idr.iter().rposition(|v|*v).unwrap_or(0)}
+/// Internal low-delay already blocks for the picture. Do not add a pacing sleep.
+pub(crate) fn b474_internal_wait(wait:u64,period:u64,seq:u64,low_delay:bool)->u64{
+ if low_delay&&period==16_667&&seq>=16{0}else{wait}
+}
+/// Which stage owns the excess over the decode call. Decode itself is the floor.
+pub(crate) fn latency_verdict(decode:u64,queue:u64,display:u64,claim:u64,gap:u64)->&'static str{
+ if gap>=100_000||queue>=50_000{"RECOVERY_OR_QUEUE_TAIL"}
+ else if claim>=8_000||display>=8_000{"DISPLAY_STALL"}
+ else if decode>=18_000{"DECODE_OVER_BUDGET"}
+ else if decode.saturating_add(3_000)>=queue.saturating_add(display).saturating_add(claim){"DECODE_FLOOR"}
+ else{"MIXED"}
+}
+pub(crate) fn latency_excess(total:u64,decode:u64)->u64{total.saturating_sub(decode)}
 #[cfg(test)]mod b429_tests{
  use super::*;
  #[test]fn queue_capacity_only_60(){assert_eq!(b429_queue_limit(6,16667),8);assert_eq!(b429_queue_limit(4,33333),4);assert_eq!(b429_queue_limit(6,0),6);assert_eq!(b429_queue_limit(6,20000),6);}
@@ -418,6 +431,15 @@ pub(crate) fn idr_catchup_start(clean_idr:&[bool])->usize{clean_idr.iter().rposi
   assert_eq!(idr_catchup_start(&[true,false]),0);
   assert_eq!(idr_catchup_start(&[false,true,false]),1);
   assert_eq!(idr_catchup_start(&[false,true,false,true]),3);
+  assert_eq!(b474_internal_wait(10_000,16_667,16,true),0);
+  assert_eq!(b474_internal_wait(10_000,16_667,15,true),10_000);
+  assert_eq!(b474_internal_wait(10_000,33_333,40,true),10_000);
+  assert_eq!(b474_internal_wait(10_000,16_667,40,false),10_000);
+  assert_eq!(latency_verdict(13_400,60,1_400,40,20_000),"DECODE_FLOOR");
+  assert_eq!(latency_verdict(13_400,163_000,1_400,40,20_000),"RECOVERY_OR_QUEUE_TAIL");
+  assert_eq!(latency_verdict(13_400,60,16_000,15_000,20_000),"DISPLAY_STALL");
+  assert_eq!(latency_verdict(20_000,60,400,40,20_000),"DECODE_OVER_BUDGET");
+  assert_eq!(latency_excess(46_000,13_000),33_000);
   assert_eq!(b429_recovery_60_floor(15000,16667,15,4,100000,false),15000);
   assert_eq!(b429_recovery_60_floor(15000,16667,16,0,100000,false),15000);
   assert_eq!(b429_recovery_60_floor(15000,16667,16,1,16666,false),15000);

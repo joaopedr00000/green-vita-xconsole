@@ -379,7 +379,7 @@ impl HwVideoDecoder {
         if wait30<base{self.b426_cloud_count=self.b426_cloud_count.saturating_add(1);self.b426_cloud_saved=self.b426_cloud_saved.saturating_add(base-wait30);}
         let wait=super::timing::rc_floor(super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr),period,self.seq,queued,age,idr,false,self.rc_active(),Some(self.period_us)).saturating_sub(elapsed);
         if wait<wait30{self.b429_cloud_count=self.b429_cloud_count.saturating_add(1);self.b429_cloud_saved=self.b429_cloud_saved.saturating_add(wait30-wait);}
-        wait
+        super::timing::b474_internal_wait(wait,period,self.seq,internal::low_delay_active())
     }
     pub(super) fn home_feed_wait_us(&mut self,period:u64,queued:usize,age:u64,raw:Option<u64>,idr:bool)->u64{
         let Some(at)=self.last_submit else{return 0;};
@@ -393,7 +393,7 @@ impl HwVideoDecoder {
         let wait=super::timing::rc_floor(super::timing::b429_recovery_60_floor(floor30,period,self.seq,queued,age,idr),period,self.seq,queued,age,idr,true,self.rc_active(),raw).saturating_sub(elapsed);
         if wait<wait30{self.b429_home_count=self.b429_home_count.saturating_add(1);self.b429_home_saved=self.b429_home_saved.saturating_add(wait30-wait);}
         if wait<base{self.home_accelerated=self.home_accelerated.saturating_add(1);self.home_saved_us=self.home_saved_us.saturating_add(base-wait);}
-        wait
+        super::timing::b474_internal_wait(wait,period,self.seq,internal::low_delay_active())
     }
     pub(super) fn generation_changed(&self,generation:u64)->bool{self.last_generation.is_some_and(|g|g!=generation)}
     pub(super) fn pull_plan(&mut self,period:u64,raw:Option<u64>,age:u64,home:bool,queued:usize)->Option<(u64,bool)>{

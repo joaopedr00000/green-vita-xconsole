@@ -40,6 +40,7 @@ pub struct VideoDecodeWorker {
     failed_generation:Arc<AtomicU64>,
     primed_generation:Arc<AtomicU64>,
     recovery_waiting:AtomicBool,
+    skip_until_idr:Arc<AtomicBool>,
     prepared_generation:Arc<AtomicU64>,
     fast_recovery:Arc<AtomicBool>,
     prepare_us:Arc<AtomicU64>,
@@ -65,6 +66,8 @@ impl VideoDecodeWorker {
         let worker_primed=Arc::clone(&primed_generation);
         let prepared_generation=Arc::new(AtomicU64::new(u64::MAX));
         let worker_prepared=Arc::clone(&prepared_generation);
+        let skip_until_idr=Arc::new(AtomicBool::new(false));
+        let worker_skip=Arc::clone(&skip_until_idr);
         let fast_recovery=Arc::new(AtomicBool::new(!std::path::Path::new("ux0:data/green-vita/b460-fast-recovery-off").exists()));
         let worker_fast=Arc::clone(&fast_recovery);
         let prepare_us=Arc::new(AtomicU64::new(0));
@@ -88,7 +91,7 @@ impl VideoDecodeWorker {
                     worker_generation,
                     worker_failed_generation,
                     worker_primed,
-                    worker_prepared,worker_fast,worker_prepare_us,worker_prepare_method,
+                    worker_prepared,worker_fast,worker_prepare_us,worker_prepare_method,worker_skip,
                     worker_latest_result,
                     worker_result_ready,
                     decoder,
@@ -106,6 +109,7 @@ impl VideoDecodeWorker {
             failed_generation,
             primed_generation,
             recovery_waiting:AtomicBool::new(false),
+            skip_until_idr,
             prepared_generation,fast_recovery,prepare_us,prepare_method,
             latest_result,
             result_ready,
@@ -162,6 +166,13 @@ impl VideoDecodeWorker {
         let _ = self.commands.send(DecoderCommand::Reset);
     }
 
+    // Broken reference: keep the live decoder and the current generation.
+    // A clean IDR already queued or arriving next is decoded immediately.
+    // Bumping generation here discarded that IDR and waited up to a GOP.
+    pub fn hold_for_clean_idr(&self) {
+        self.skip_until_idr.store(true, Ordering::Release);
+        crate::diagnostics::step("b474_recovery", "HOLD_LAST_FRAME_WAIT_IDR");
+    }
     pub fn begin_resync(&self) {
         if self.automatic_recovery(){
             // RTC is the sole producer. Coalesce loss reports before IDR admission.
@@ -216,6 +227,7 @@ fn run_decode_loop(
     fast_recovery:Arc<AtomicBool>,
     prepare_us:Arc<AtomicU64>,
     prepare_method:Arc<AtomicU64>,
+    skip_until_idr:Arc<AtomicBool>,
     latest_result: Arc<Mutex<Option<DecodeResult>>>,
     result_ready: Arc<tokio::sync::Notify>,
     initial_decoder: HwVideoDecoder,
@@ -281,6 +293,19 @@ fn run_decode_loop(
                     match access_units.try_recv(){Ok(next)=>batch.push(next),Err(_)=>break}
                 }
                 let current=generation.load(Ordering::Acquire);
+                if skip_until_idr.load(Ordering::Acquire){
+                    if let Some(i)=batch.iter().position(|au|au.clean_idr&&au.generation==current){
+                        if i>0{
+                            metrics::METRICS.skipped.fetch_add(i as u64,Ordering::Relaxed);
+                            crate::diagnostics::idr_catchup(i as u64);
+                            batch.drain(..i);
+                        }
+                        skip_until_idr.store(false,Ordering::Release);
+                    }else{
+                        metrics::METRICS.skipped.fetch_add(batch.len() as u64,Ordering::Relaxed);
+                        continue;
+                    }
+                }
                 let flags:Vec<bool>=batch.iter().map(|au|au.clean_idr&&au.generation==current).collect();
                 let start=super::timing::idr_catchup_start(&flags);
                 if start>0{
