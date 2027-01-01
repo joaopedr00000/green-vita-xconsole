@@ -280,8 +280,8 @@ fn run_decode_loop(
                 while batch.len()<MAX_PENDING_ACCESS_UNITS{
                     match access_units.try_recv(){Ok(next)=>batch.push(next),Err(_)=>break}
                 }
-                let gen=generation.load(Ordering::Acquire);
-                let flags:Vec<bool>=batch.iter().map(|au|au.clean_idr&&au.generation==gen).collect();
+                let current=generation.load(Ordering::Acquire);
+                let flags:Vec<bool>=batch.iter().map(|au|au.clean_idr&&au.generation==current).collect();
                 let start=super::timing::idr_catchup_start(&flags);
                 if start>0{
                     metrics::METRICS.skipped.fetch_add(start as u64,Ordering::Relaxed);
