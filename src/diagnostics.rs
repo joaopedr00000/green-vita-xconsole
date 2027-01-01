@@ -262,6 +262,7 @@ pub(crate) fn decoder_cadence_window(period:u64,over:u64,matched:u64,vcl:u64,oth
 pub(crate) fn decoder_prepare_info(ok:bool,generation:u64,elapsed_us:u64){let status=if ok{"PREPARED"}else{"PREPARE_FAILED_RETRY_AT_IDR"};write_record("b445_recovery",&format!("{status} generation={generation} elapsed_us={elapsed_us}"));}
 pub(crate) fn decoder_queue_recovered_after_prepare(rejected:u64){write_record("decoder_queue_recovered",&format!("rejected={rejected} generation_unchanged=false"));}
 pub(crate) fn decoder_queue_recovered(rejected:u64){write_record("decoder_queue_recovered",&format!("rejected={rejected} generation_unchanged=true"));}
+pub(crate) fn idr_catchup(skipped:u64){write_record("b473_idr_catchup",&format!("skipped_before_queued_idr={skipped}"));}
 
 pub(crate) fn decoder_allocation_attempt(refs:u32,phy:bool,ok:bool,bytes:u32){write_record("decoder_allocation",&format!("refs={refs} phycont={phy} ok={ok} allocated_bytes={bytes}"));}
 pub(crate) fn decoder_clocks(c:[i32;4]){write_record("decoder_clocks",&format!("arm={} bus={} gpu={} xbar={}",c[0],c[1],c[2],c[3]));}

@@ -35,6 +35,7 @@ pub async fn run(mut app: App) -> Result<()> {
     crate::experimental::pin_render();
     crate::streaming::video::reserve_decoder_cdram();
     let mut performance_mode=None;
+    let mut bound_perf:Option<bool>=None;
 
     let sdl = sdl2::init().map_err(anyhow::Error::msg)?;
     let video = sdl.video().map_err(anyhow::Error::msg)?;
@@ -273,6 +274,17 @@ pub async fn run(mut app: App) -> Result<()> {
         let update_ready_draw=app.update_idle()&&app.updater.report().phase==crate::updates::Phase::Ready&&!app.updater.cancelled();
         if !update_ready_draw{update_ready_visible_since=None;}
         let output = app.state.streaming().map(|s| s.direct_video_output());
+        if output.is_some(){
+            let want=crate::settings::stream_wants_performance_clocks();
+            if bound_perf!=Some(want){
+                bound_perf=Some(want);
+                if app.settings.lab_performance_clocks!=want{
+                    app.settings.lab_performance_clocks=want;
+                    app.settings.save();
+                    crate::diagnostics::step("b473_perf_clocks",if want{"RGBA_ON"}else{"NV12_OFF"});
+                }
+            }
+        }else{bound_perf=None;}
         let perf=output.is_some() && app.settings.lab_performance_clocks;
         if perf && performance_mode.is_none(){performance_mode=Some(crate::experimental::PerformanceMode::engage());}
         else if !perf{performance_mode=None;}

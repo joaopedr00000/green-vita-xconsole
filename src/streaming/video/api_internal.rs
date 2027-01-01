@@ -33,8 +33,16 @@ pub(super) fn apply_low_delay(){
 }
 static BUSY:AtomicBool=AtomicBool::new(false);
 static POISONED:AtomicBool=AtomicBool::new(false);
-// Internal Mode80 is the only supported backend. Ignore old public markers.
-pub(crate) const fn enabled()->bool{true}
+// Latched at decoder spawn. RGBA8888 uses the public decoder: B472 forced
+// Internal Mode80 on that format, the synchronous call took ~16ms, and every
+// full queue recreated the instance. NV12 keeps internal low-delay.
+static USE_INTERNAL:AtomicBool=AtomicBool::new(true);
+pub(crate) fn select_backend(quality:crate::settings::VideoQuality){
+ let internal=quality!=crate::settings::VideoQuality::HighFidelity;
+ USE_INTERNAL.store(internal,Ordering::Release);
+ crate::diagnostics::step("b473_backend",if internal{"INTERNAL_NV12_LOW_DELAY"}else{"PUBLIC_RGBA_STABLE"});
+}
+pub(crate) fn enabled()->bool{USE_INTERNAL.load(Ordering::Acquire)}
 pub(super) struct Lease;
 impl Lease{pub(super) fn acquire()->Result<Self>{
  ensure!(!POISONED.load(Ordering::Acquire),"AVCDEC cleanup failed; restart GreenVita");

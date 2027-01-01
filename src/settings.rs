@@ -65,6 +65,7 @@ pub(crate) fn set_video_quality(v:VideoQuality){let v=if v==VideoQuality::Stable
 pub(crate) fn requested_video_quality()->VideoQuality{match REQUESTED_VIDEO_QUALITY.load(Ordering::Acquire){0=>VideoQuality::Stable,2=>VideoQuality::HighFidelity,_=>VideoQuality::LowLatency}}
 pub(crate) fn record_video_quality(v:VideoQuality){EFFECTIVE_VIDEO_QUALITY.store(v as u8,Ordering::Release);}
 pub(crate) fn video_quality_fallback()->bool{EFFECTIVE_VIDEO_QUALITY.load(Ordering::Acquire)==VideoQuality::LowLatency as u8 && requested_video_quality()==VideoQuality::HighFidelity}
+pub(crate) fn stream_wants_performance_clocks()->bool{match EFFECTIVE_VIDEO_QUALITY.load(Ordering::Acquire){255=>requested_video_quality()==VideoQuality::HighFidelity,2=>true,_=>false}}
 static ACTIVE_STREAM_PROFILE: AtomicU8 = AtomicU8::new(2);
 // Hardware-tested Extreme policy is universal, independent of saved settings.
 pub(crate) const fn latency_mode()->u8{crate::streaming::policy::UNIVERSAL_LATENCY_MODE}
@@ -280,6 +281,7 @@ impl Settings {
                     if settings.control_map.iter().any(|v| *v > 16) { settings.control_map = crate::streaming::input::default_control_map(); }
                     settings.native_deadzone_percent = settings.native_deadzone_percent.min(20);
                     if settings.video_quality==VideoQuality::Stable{settings.video_quality=VideoQuality::LowLatency;}
+                    settings.lab_performance_clocks=settings.video_quality==VideoQuality::HighFidelity;
                     return settings;
                 }
             }

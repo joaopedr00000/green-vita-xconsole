@@ -173,7 +173,7 @@ pub(crate) fn show(ctx:&egui::Context,app:&App,commands:&mut Vec<AppCommand>){
                     ui.small(if pt{"Instalação fora do jogo. Não desligue durante o reinício."}else{"Installs outside gameplay. Do not power off during restart."});
                 }
                 if app.settings_category==7{ui.label(format!("GreenVita {}",env!("CARGO_PKG_VERSION")));ui.small("Day-OS/green-vita · joaopedr00000/green-vita-xconsole");}
-                if app.settings_category==1{ui.small(if pt{"Formato aplicado na próxima transmissão. NV12 é o padrão; RGBA8888 é experimental."}else{"Format applies to the next stream. NV12 is the default; RGBA8888 is experimental."});if crate::settings::video_quality_fallback(){ui.colored_label(egui::Color32::YELLOW,if pt{"Alocação RGBA indisponível: usando NV12."}else{"RGBA allocation unavailable: using NV12."});}}
+                if app.settings_category==1{ui.small(if pt{"Formato na próxima transmissão. RGBA8888 é estável e liga o desempenho. NV12 desliga o desempenho."}else{"Format applies on the next stream. RGBA8888 is stable and enables performance clocks. NV12 disables them."});if crate::settings::video_quality_fallback(){ui.colored_label(egui::Color32::YELLOW,if pt{"Alocação RGBA indisponível: usando NV12."}else{"RGBA allocation unavailable: using NV12."});}}
                 for (index,row) in settings_rows(app).iter().enumerate(){
                     let label=row_label(app,&i18n,row,pt);
                     let active=*selected==index;
@@ -221,11 +221,11 @@ fn row_label(app:&App,i18n:&I18n,row:&SettingsRow,pt:bool)->String{
 }
 fn video_quality_description(v:VideoQuality,pt:bool)->&'static str{match(v,pt){
  (VideoQuality::Stable,true)=>"Formato comprovado: prioriza estabilidade; pode reduzir a precisão de cores e degradês.",
- (VideoQuality::LowLatency,true)=>"Padrão experimental: vídeo YUV direto, menor memória de textura. API interna NV12 ainda em validação.",
- (VideoQuality::HighFidelity,true)=>"Maior precisão de cores; Internal + RGBA8888 é experimental.",
+ (VideoQuality::LowLatency,true)=>"NV12: menor memória e baixa latência interna. Desliga as frequências de desempenho. Não muda a taxa de quadros.",
+ (VideoQuality::HighFidelity,true)=>"RGBA8888 funcional: melhor cor e degradê, decoder público estável. Liga as frequências de desempenho.",
  (VideoQuality::Stable,false)=>"Proven format: prioritizes stability; colors and gradients may lose precision.",
- (VideoQuality::LowLatency,false)=>"Experimental default: direct YUV video, lower texture memory. Internal NV12 still under validation.",
- (VideoQuality::HighFidelity,false)=>"Higher color precision; Internal + RGBA8888 is experimental."
+ (VideoQuality::LowLatency,false)=>"NV12: lower texture memory and internal low delay. Disables performance clocks. Does not change frame rate.",
+ (VideoQuality::HighFidelity,false)=>"Functional RGBA8888: better color and gradients, stable public decoder. Enables performance clocks."
 }}
 fn host_text(i18n:&I18n,id:&'static str,host:&str)->String{let mut args=FluentArgs::new();args.set("host",arg_string(host));i18n.text_with(id,args)}
 
@@ -435,7 +435,7 @@ impl App {
                     self.service.refresh_xcloud_catalog_backend();
                 }
             }
-            Command::SetVideoQuality(v)=>{self.settings.video_quality=v;crate::settings::set_video_quality(v);self.settings.save();}
+            Command::SetVideoQuality(v)=>{self.settings.video_quality=v;crate::settings::set_video_quality(v);self.settings.lab_performance_clocks=v==VideoQuality::HighFidelity;crate::experimental::configure(&self.settings);self.settings.save();}
             Command::SetStreamProfile(profile) => {
                 self.settings.stream_profile = profile;
                 crate::settings::set_active_stream_profile(profile);

@@ -420,17 +420,16 @@ impl VideoRtp {
             return stats;
         }
         if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
-            // Public: drain accepted prefix. Internal: prepare once and await clean IDR.
-            // A saturated queue is not an AVCDEC error.
+            // Saturation is not an AVCDEC fault. B472 recreated the internal
+            // decoder on every full queue and never recovered at 60fps RGBA.
+            // Keep the accepted prefix, request one clean IDR, do not reset.
             stats.queue_rejected=stats.queue_rejected.saturating_add(1);
             let first=self.queue_recovery.rejected();
-            if worker.automatic_recovery(){
-                worker.begin_resync();self.waiting_for_keyframe=true;self.needs_clean_idr=true;
-            }
+            self.waiting_for_keyframe=true;self.needs_clean_idr=true;
             self.overflow_count=self.overflow_count.saturating_add(1);
             let now=Instant::now();
             if self.last_overflow_log.is_none_or(|last|now.saturating_duration_since(last)>=std::time::Duration::from_secs(1)){
-                crate::diagnostics::step("decoder_queue",if worker.automatic_recovery(){"FULL_PREPARE_WAIT_CLEAN_IDR"}else{"FULL_WAIT_IDR_NO_RESET"});
+                crate::diagnostics::step("decoder_queue","FULL_WAIT_IDR_NO_RESET");
                 self.last_overflow_log=Some(now);
             }
             if first||unit.has_idr{*keyframe_requested=true;}
@@ -443,7 +442,7 @@ impl VideoRtp {
             if unit.has_idr{crate::diagnostics::decoder_negotiated_info(w,h,unit.has_pps);}
         }
         if self.queue_recovery.accepted(unit.has_idr){
-            if worker.automatic_recovery(){crate::diagnostics::decoder_queue_recovered_after_prepare(self.overflow_count);}else{crate::diagnostics::decoder_queue_recovered(self.overflow_count);}
+            crate::diagnostics::decoder_queue_recovered(self.overflow_count);
             self.overflow_count=0;
         }
         if self.waiting_for_keyframe{

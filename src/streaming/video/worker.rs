@@ -50,6 +50,7 @@ pub struct VideoDecodeWorker {
 
 impl VideoDecodeWorker {
     pub fn spawn(config: DecoderConfig, direct_output: Arc<DirectVideoOutput>,home:bool) -> Result<Self> {
+        super::api_internal::select_backend(crate::settings::requested_video_quality());
         let decoder =
             HwVideoDecoder::new(config).context("failed to create hardware H264 decoder")?;
         metrics::clear_stages();
@@ -275,21 +276,38 @@ fn run_decode_loop(
             },
             recv(access_units) -> access_unit => {
                 let Ok(access_unit) = access_unit else { break };
-                metrics::QUEUE_DEPTH.store(access_units.len() as u64,Ordering::Relaxed);
-                decode_queued_access_unit(
-                    &mut decoder,
-                    &mut au_enabled,
-                    config,
-                    &generation,
-                    &failed_generation,
-                    &primed_generation,
-                    &latest_result,
-                    &result_ready,
-                    access_unit,
-                    &direct_output,
-                    &access_units,
-                    &mut pull_allowed,
-                );
+                let mut batch=vec![access_unit];
+                while batch.len()<MAX_PENDING_ACCESS_UNITS{
+                    match access_units.try_recv(){Ok(next)=>batch.push(next),Err(_)=>break}
+                }
+                let gen=generation.load(Ordering::Acquire);
+                let flags:Vec<bool>=batch.iter().map(|au|au.clean_idr&&au.generation==gen).collect();
+                let start=super::timing::idr_catchup_start(&flags);
+                if start>0{
+                    metrics::METRICS.skipped.fetch_add(start as u64,Ordering::Relaxed);
+                    crate::diagnostics::idr_catchup(start as u64);
+                    batch.drain(..start);
+                }
+                let n=batch.len();
+                for (i,access_unit) in batch.into_iter().enumerate(){
+                    let extra=n-1-i;
+                    metrics::QUEUE_DEPTH.store(access_units.len().saturating_add(extra) as u64,Ordering::Relaxed);
+                    decode_queued_access_unit(
+                        &mut decoder,
+                        &mut au_enabled,
+                        config,
+                        &generation,
+                        &failed_generation,
+                        &primed_generation,
+                        &latest_result,
+                        &result_ready,
+                        access_unit,
+                        &direct_output,
+                        &access_units,
+                        &mut pull_allowed,
+                        extra,
+                    );
+                }
             }
         }
     }
@@ -308,8 +326,9 @@ fn decode_queued_access_unit(
     direct_output: &DirectVideoOutput,
     access_units:&Receiver<QueuedAccessUnit>,
     pull_allowed:&mut bool,
+    extra_queued:usize,
 ) {
-    let remaining=access_units.len();
+    let remaining=access_units.len().saturating_add(extra_queued);
     if access_unit.generation != generation.load(Ordering::Acquire) || (!access_unit.home&&failed_generation.load(Ordering::Acquire)==access_unit.generation) {
         return;
     }
