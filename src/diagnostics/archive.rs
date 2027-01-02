@@ -35,7 +35,7 @@ pub(crate) fn prune(dir:&Path,kind:&str,active:&str,now:u128)->io::Result<()>{
 }
 // Keep lifecycle, failures, core metrics, cadence, and 60-second benchmarks.
 fn noisy_stage(stage:&str)->bool{
- matches!(stage,"decoder_call_classes"|"decoder_pacing"|"decoder_au_normalization"|"b394_integrity_window"|"b429_recovery_60"|"b393_home_catchup"|"b438_internal_window"|"b451_pull30_window"|"latency_lab"|"opennow_lab"|"audio_refill"|"input_metrics"|"decoder_probe_delays"|"b459_present_gap")
+ matches!(stage,"decoder_call_classes"|"decoder_pacing"|"b394_integrity_window"|"b429_recovery_60"|"b393_home_catchup"|"b451_pull30_window"|"latency_lab"|"opennow_lab"|"audio_refill"|"input_metrics"|"decoder_probe_delays")
 }
 #[derive(Default)]
 struct Totals{windows30:u64,windows60:u64,windows_other:u64,matched:u64,calls:u64,pictures:u64,empty:u64,errors:u64,skipped:u64,probes:u64,probe_pictures:u64,probe_empty:u64,probe_skipped:u64,benchmarks:u64}
@@ -115,7 +115,8 @@ impl Archive{
   assert!(dir.join("settings.json").exists());assert!(dir.join("b461-offline-lab.csv").exists());
   assert!(!expired(&old,0));assert!(!expired(&future,now));
   assert_eq!(RETENTION_MS,172_800_000);
-  assert!(noisy_stage("decoder_pacing"));assert!(!noisy_stage("stream_metrics"));assert!(!noisy_stage("decoder_cadence"));
+   assert!(noisy_stage("decoder_pacing"));assert!(!noisy_stage("stream_metrics"));assert!(!noisy_stage("decoder_cadence"));
+   for stage in ["b459_present_gap","b476_flow","b476_rate","b438_internal_window","b477_rtc","decoder_au_normalization"]{assert!(!noisy_stage(stage));}
   fs::remove_dir_all(dir).unwrap();
  }
  #[test]fn sessions_benchmarks_and_retention(){

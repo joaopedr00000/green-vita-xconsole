@@ -435,7 +435,12 @@ impl App {
                     self.service.refresh_xcloud_catalog_backend();
                 }
             }
-            Command::SetVideoQuality(v)=>{self.settings.video_quality=v;crate::settings::set_video_quality(v);self.settings.save();}
+            Command::SetVideoQuality(v)=>{
+                self.settings.video_quality=v;
+                self.settings.lab_performance_clocks=v==VideoQuality::HighFidelity;
+                crate::settings::set_video_quality(v);
+                self.settings.save();
+            }
             Command::SetStreamProfile(profile) => {
                 self.settings.stream_profile = profile;
                 crate::settings::set_active_stream_profile(profile);

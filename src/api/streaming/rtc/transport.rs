@@ -12,12 +12,15 @@ use tokio::net::UdpSocket;
 // Never let an incoming RTP burst monopolize the RTC worker; the next pump
 // must have an opportunity to dispatch the newest gamepad state promptly.
 const MAX_DATAGRAMS_PER_PUMP: usize = 96;
+const RECEIVE_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// UDP/ICE transport shared by WebRTC streaming providers.
 pub(crate) struct RtcTransport {
     pub(crate) socket: UdpSocket,
     local_addr: SocketAddr,
     recv_buf: Vec<u8>,
+    last_udp: Option<Instant>,
+    udp_gap_us: u64,
     rx_bytes:AtomicU64,tx_bytes:AtomicU64,rx_packets:AtomicU64,tx_packets:AtomicU64,errors:AtomicU64,
 }
 
@@ -55,6 +58,8 @@ impl RtcTransport {
             socket,
             local_addr,
             recv_buf: vec![0u8; 2048],
+            last_udp: None,
+            udp_gap_us: 0,
             rx_bytes:AtomicU64::new(0),tx_bytes:AtomicU64::new(0),rx_packets:AtomicU64::new(0),tx_packets:AtomicU64::new(0),errors:AtomicU64::new(0),
         })
     }
@@ -69,15 +74,25 @@ impl RtcTransport {
         }
     }
 
-    pub(crate) fn receive(&mut self, peer: &mut RTCPeerConnection) {
+    pub(super) fn take_udp_gap_us(&mut self, now: Instant) -> u64 {
+        let silence = self.last_udp.map_or(0, |at| now.saturating_duration_since(at).as_micros() as u64);
+        std::mem::take(&mut self.udp_gap_us).max(silence)
+    }
+
+    pub(super) fn receive(&mut self, peer: &mut RTCPeerConnection, start: Instant) -> (usize, bool) {
         // Tokio's UDP readable readiness remains set while more packets wait.
         // A finite batch prevents controller input starvation under video bursts.
-        for _ in 0..MAX_DATAGRAMS_PER_PUMP {
+        let mut count = 0;
+        while count < MAX_DATAGRAMS_PER_PUMP {
             match self.socket.try_recv_from(&mut self.recv_buf) {
                 Ok((n, peer_addr)) => {
                     self.rx_bytes.fetch_add(n as u64,Ordering::Relaxed);self.rx_packets.fetch_add(1,Ordering::Relaxed);
+                    let now = Instant::now();
+                    if let Some(last) = self.last_udp.replace(now) {
+                        self.udp_gap_us = self.udp_gap_us.max(now.saturating_duration_since(last).as_micros() as u64);
+                    }
                     if let Err(error) = peer.handle_read(TaggedBytesMut {
-                        now: Instant::now(),
+                        now,
                         transport: TransportContext {
                             local_addr: self.local_addr,
                             peer_addr,
@@ -88,6 +103,12 @@ impl RtcTransport {
                     }) {
                         eprintln!("Failed to handle WebRTC UDP packet from {peer_addr}: {error}");
                     }
+                    count += 1;
+                    // Yield a costly burst to media/input without sleeping or
+                    // dropping packets. The worker selects socket.readable().
+                    if count % 8 == 0 && start.elapsed() >= RECEIVE_BUDGET {
+                        return (count, true);
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(error) => {
@@ -97,5 +118,6 @@ impl RtcTransport {
                 }
             }
         }
+        (count, count == MAX_DATAGRAMS_PER_PUMP)
     }
 }

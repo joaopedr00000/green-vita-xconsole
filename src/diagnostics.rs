@@ -2,6 +2,8 @@
 //! Logs only fixed stage names and allowlisted server error codes. Never log tokens,
 //! session IDs, authorization headers, user names, raw server bodies, or identifiers.
 mod archive;
+mod rtc;
+pub(crate) use rtc::{RtcCycle, RtcWindow, VideoWork};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -128,7 +130,7 @@ pub(crate) fn initialize() {
             if std::fs::create_dir_all(&dir).is_err(){LOG_STATUS.store(2,Ordering::Relaxed);}
             let started=Instant::now();
             let epoch=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-            let header=format!("GreenVita {} | build {} | engine=MODERN | profile=B406_AUD_MIN2048_CDRAM_544 | binary_commit={} | UTC epoch_ms {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch);
+            let header=format!("GreenVita {} | build {} | engine=MODERN | profile=B478_INTERNAL_544 | binary_commit={} | UTC epoch_ms {} | redacted local diagnostics",env!("CARGO_PKG_VERSION"),crate::experimental::build_id(),option_env!("GV_BINARY_COMMIT").unwrap_or("unrecorded-local"),epoch);
             let open=|session|{let opened=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();archive::Archive::open(&dir,opened,session,crate::experimental::build_id(),&header)};
             // Startup retention also runs when no new stream is started.
             // All deletion stays on the diagnostic writer, never the renderer.
@@ -224,8 +226,25 @@ pub(crate) fn hud_metrics(h:&crate::streaming::hud::StreamHud){
     if let Some(r)=h.rtt{write_record("ice_rtt",&format!("current_us={} average_us={} responses={} observed_age_ms={}",r.current_us,r.average_us,r.responses,r.age().as_millis()));}
 }
 
+pub(crate) fn flow_window(h:&crate::streaming::hud::StreamHud,rtc:RtcWindow,rtp_gap:u64,udp_gap:u64){
+    let pump_gap=rtc.gap_us;
+    write_record("b477_rtc",&rtc.report(h.session_secs,udp_gap));
+    let m=&h.playback;
+    let (rtt,age)=h.rtt.map_or((0,0),|r|(r.current_us,r.age().as_millis()));
+    write_record("b476_flow",&format!(
+        "t_s={} window_ms={:.0} decoded={} presented={} gap_max_us={} long_gaps={} pipe_max_us={} pump_gap_us={pump_gap} rtp_gap_us={rtp_gap} rtt_us={rtt} rtt_age_ms={age} jitter_us={} rx_kbps={} requested_kbps={} waiting={} drops={} expired={} untracked={} queue_full={} audio_drops={} telemetry_missed={}",
+        h.session_secs,h.elapsed*1000.0,m.decoded,m.presented,m.gap_max_us,m.long_gaps,m.pipeline_max_us,
+        h.jitter_us,h.video_bps/1000,h.requested_bps/1000,h.waiting,h.dropped,h.expired_missing,h.untracked_missing,m.queue_full,m.audio_drops,m.telemetry_missed));
+}
+
+pub(crate) fn cloud_rate(before:u32,after:u32,packets:u64,damage:u64,pressure:bool,severe_pressure:bool){
+    write_record("b476_rate",&format!("old_kbps={} new_kbps={} packets={packets} damaged={damage} pressure={pressure} severe_pressure={severe_pressure}",before/1000,after/1000));
+}
+
 pub(crate) fn benchmark_result(r:&crate::streaming::benchmark::Report){
     let mut lines=vec![("benchmark60_lab".to_owned(),format!("decoder={} textures={} format={} b459_policy=EARLY_NV12_B457_PACING",crate::experimental::decoder_name(),crate::experimental::texture_count(),crate::experimental::texture_format()))];
+    let target=if crate::experimental::texture_format()=="RGBA8888"{16_000}else{12_000};
+    lines.push(("b476_target".to_owned(),format!("output=BASELINE_544 target_median_us={target} verdict={}",r.target_verdict(target))));
     for (stage,d) in [("benchmark60_pipeline",r.pipeline),("benchmark60_interval",r.gap),("benchmark60_claim",r.claim),("benchmark60_decoder_age",r.decoder_age)]{
         lines.push((stage.to_owned(),format!("mode={} profile={} cadence_fps={} window_s={} samples={} omitted={} min_us={} avg_us={} median_us={} p95_us={} p99_us={} max_us={} direct_wakes={} presented={} unmatched={}",r.mode,r.profile,r.cadence,r.seconds,d.count,d.omitted,d.min,d.avg,d.median,d.p95,d.p99,d.max,r.direct_wakes,r.presented,r.unmatched)));
     }
@@ -287,7 +306,12 @@ pub(crate) fn b426_recovery_window(home:bool,count:u64,saved:u64){write_record("
 pub(crate) fn b429_recovery_window(home:bool,count:u64,saved:u64){write_record("b429_recovery_60",&format!("path={} period_us=16667 accelerated_waits={count} scheduled_wait_saved_us={saved} scope=scheduled_not_physical",if home{"HOME"}else{"CLOUD"}));}
 
 pub(crate) fn internal_api_event(stage:&str,rc:i32,bytes:u32){write_record("b438_internal_api",&format!("stage={stage} rc={rc:#x} bytes={bytes}"));}
-pub(crate) fn internal_api_window(n:u64,u:u64,g:u64,v:u64){write_record("b438_internal_window",&format!("submit_n={n} submit_mean_us={} get_n={g} get_mean_us={}",u/n.max(1),v/g.max(1)));}
+pub(crate) fn internal_api_window(w:crate::streaming::video::timing::ApiWindow){
+    write_record("b438_internal_window",&format!(
+        "submit_n={} submit_mean_us={} get_n={} get_mean_us={} submit_max_us={} submit_peak_bytes={} get_max_us={} get_peak_bytes={}",
+        w.submits,w.submit_us/w.submits.max(1),w.gets,w.get_us/w.gets.max(1),
+        w.submit_peak.0,w.submit_peak.1,w.get_peak.0,w.get_peak.1));
+}
 
 pub(crate) fn lab_clock_set(name:&str,requested:i32,rc:i32){write_record("lab_clock_set",&format!("clock={name} requested_mhz={requested} rc={rc:#x}"));}
 pub(crate) fn lab_clock_restore(want:[i32;4],actual:[i32;4]){write_record("lab_clock_restore",&format!("requested={want:?} actual={actual:?} match={}",want==actual));}

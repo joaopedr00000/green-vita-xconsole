@@ -93,6 +93,7 @@ pub struct PublicDecoder {
     height: u32,
     last_color_info: Option<[u8; 4]>,
     picture_state:i32,
+    api_window:super::timing::ApiWindow,
     _lease:internal::Lease,
 }
 
@@ -157,6 +158,7 @@ impl PublicDecoder {
                 height: config.output_height,
                 last_color_info: None,
                 picture_state:0,
+                api_window:Default::default(),
                 _lease:lease,
             })
         }
@@ -180,6 +182,7 @@ impl PublicDecoder {
         anyhow::ensure!(rc>=0,"internal instance recreation failed: {rc:#x}");
         self.decoder=AvcdecDecoder(control,true);
         self.picture_state=0;
+        self.api_window=Default::default();
         self.last_color_info=None;
         Ok(())
     }
@@ -275,7 +278,7 @@ impl PublicDecoder {
                 pPicture: &mut picture_ptr,
             };
 
-            let ret=if internal::enabled(){internal::decode(&mut self.decoder.0,&mut au,&mut array_picture,&mut self.picture_state,pull)?}else{sceAvcdecDecode(&self.decoder.0,&au,&mut array_picture)};
+            let ret=if internal::enabled(){internal::decode(&mut self.decoder.0,&mut au,&mut array_picture,&mut self.picture_state,pull,&mut self.api_window)?}else{sceAvcdecDecode(&self.decoder.0,&au,&mut array_picture)};
             if ret < 0 {
                 bail!("sceAvcdecDecode failed: {ret:#x}");
             }
@@ -498,7 +501,7 @@ impl HwVideoDecoder {
         };
         self.peak_pending=self.peak_pending.max(self.pending.len());
         if self.last_report.elapsed().as_secs()>=5{
-            if internal::enabled(){internal::report();}
+            if internal::enabled(){crate::diagnostics::internal_api_window(std::mem::take(&mut self.backend.api_window));}
             let calls=self.outputs+self.empty;
             let lag_x100=self.frame_lag_sum.saturating_mul(100)/self.matched.max(1);
             super::metrics::record_decoder_window(super::metrics::DecoderWindow{

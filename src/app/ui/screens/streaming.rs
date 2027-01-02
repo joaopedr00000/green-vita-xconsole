@@ -114,7 +114,9 @@ fn show_diagnostics(ctx:&egui::Context,app:&App,streaming:&crate::app::stream_se
             row(ui,tr("Uso de rede (UDP)","Network (UDP)"),speed(h.rx_bps.saturating_add(h.tx_bps)),white);
             row(ui,"Download",speed(h.rx_bps),white);row(ui,"Upload",speed(h.tx_bps),white);
             row(ui,"Jitter",millis(h.jitter_us),health(h.jitter_us,10000,25000));
-            row(ui,"RTT (ICE)",h.rtt.map(|r|format!("{}{}",millis(r.current_us),if r.age().as_secs()>30{" *"}else{""})).unwrap_or_else(||"—".to_owned()),h.rtt.filter(|r|r.age().as_secs()<=30).map(|r|health(r.current_us,50000,90000)).unwrap_or(muted));
+            row(ui,"RTT (ICE)",h.rtt.map(|r|if r.age().as_secs()>=4{
+                format!("{} · {} s",tr("sem atualização","stale"),r.age().as_secs())
+            }else{millis(r.current_us)}).unwrap_or_else(||"—".to_owned()),h.rtt.filter(|r|r.age().as_secs()<4).map(|r|health(r.current_us,50000,90000)).unwrap_or(muted));
             match app.settings.hud_page.min(5){
                 1=>{
                     section(ui,tr("REDE AVANÇADA","ADVANCED NETWORK"));
@@ -133,7 +135,7 @@ fn show_diagnostics(ctx:&egui::Context,app:&App,streaming:&crate::app::stream_se
                 },
                 2=>{
                     section(ui,tr("VÍDEO E ÁUDIO","VIDEO & AUDIO"));
-                    row(ui,tr("FPS decodificados","Decoded FPS"),format!("{:.1}",crate::streaming::hud::fps(m.decoded,h.elapsed)),white);
+                    row(ui,tr("FPS dec. · intervalo máx. (1 s / sessão)","Dec. FPS · max gap (1 s / session)"),format!("{:.0} · {:.1} / {:.1} ms",crate::streaming::hud::fps(m.decoded,h.elapsed),m.gap_max_us as f64/1000.0,m.gap_session_max_us as f64/1000.0),health(m.gap_max_us,50000,100000));
                     row(ui,tr("Montagem RTP méd / máx","RTP assembly avg / max"),format!("{:.1} / {:.1} ms",m.rtp_avg_us as f64/1000.0,m.rtp_max_us as f64/1000.0),white);
                     if let Some(s)=m.stages {
                         row(ui,tr("Fila comprimida","Compressed queue"),millis(s.decode.queue_us),white);

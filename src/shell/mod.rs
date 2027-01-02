@@ -401,7 +401,15 @@ pub async fn run(mut app: App) -> Result<()> {
         }
         // Only reuse a prepared overlay whose texture delta has already been
         // consumed. At most one direct presentation before servicing the app.
-        let direct_wake=mode==2 && live_pacing && reuse; // RC: existing immediate-ready wake, preserve UI/input guards.
+        // The freshly painted HUD is safe to draw again with an empty delta,
+        // including the pause progress ring until the next input iteration.
+        let live_output=app.state.streaming().is_some_and(|s| !s.paused
+            && s.hint_started_at.elapsed()>=Duration::from_secs(3)
+            && audio_session_output.as_ref().is_some_and(|o|std::sync::Arc::ptr_eq(o,&s.direct_video_output())));
+        let direct_wake=crate::streaming::policy::direct_after_paint(mode,
+            live_output && !vita_ime_active && !app.menu.open && !backgrounded,
+            overlay_cache.as_ref().is_some_and(|(_,k)|*k==key),hold_progress.is_some(),
+            !textures_delta.free.is_empty());
         let frame_deadline = loop_started_at + TARGET_FRAME_TIME;
         if Instant::now() < frame_deadline {
             while Instant::now() < frame_deadline {
@@ -410,7 +418,7 @@ pub async fn run(mut app: App) -> Result<()> {
                 let live = matches!(&app.state, AppState::Streaming(s) if !s.paused);
                 let slice=if live { remaining.min(STREAM_INPUT_POLL_INTERVAL) } else { remaining };
                 let mut early=false;
-                if live && live_pacing {
+                if live && (live_pacing || direct_wake) {
                     if let (Some(gap),Some(output))=(gap,audio_session_output.as_ref()){
                         let until_gap=if direct_wake{Duration::ZERO}else{gap.saturating_sub(last_present.elapsed())};
                         if until_gap.is_zero(){

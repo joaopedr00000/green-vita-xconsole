@@ -23,6 +23,10 @@ pub(crate) struct AdaptiveBitrate {
     home_pressure:bool,
     home_pressure_since:Option<Instant>,
     cloud_pressure_since:Option<Instant>,cloud_pressure:bool,cloud_severe:bool,
+    pressure_reading:Option<Instant>,
+    used_reading:Option<Instant>,
+    recovery_windows:u8,
+    recovery_ok:bool,
     target_bps: u32,
     profile: StreamProfile,
     window_started: Instant,
@@ -49,14 +53,23 @@ impl AdaptiveBitrate {
             if now.saturating_duration_since(since)>=Duration::from_millis(200){self.home_pressure=true;}
         }else{self.home_pressure_since=None;}
     }
-    pub(crate) fn observe_cloud_pressure(&mut self,now:Instant,backlog:bool,rtt:Option<u64>,jitter:u64){
+    pub(crate) fn observe_cloud_pressure(&mut self,now:Instant,backlog:bool,reading:Option<(Instant,u64)>,jitter:u64,waiting:bool){
         if self.home{return;}
+        let fresh=reading.filter(|(at,_)|now.saturating_duration_since(*at)<Duration::from_secs(4));
+        self.recovery_ok=!waiting && !backlog && jitter<4_000 && fresh.is_some_and(|(_,us)|us<60_000);
+        // ICE observations update more slowly than the one-second REMB window.
+        // Independent jitter, damage and video silence can still reduce every window.
+        let unused=fresh.filter(|(at,_)|Some(*at)!=self.used_reading);
+        let rtt=unused.map(|(_,us)|us);
         let severity=crate::streaming::policy::cloud_b456_pressure(backlog,rtt,jitter);
         if severity>0{
             let start=*self.cloud_pressure_since.get_or_insert(now);
             if now.saturating_duration_since(start)>=Duration::from_millis(250){
                 self.cloud_pressure=true;
                 self.cloud_severe|=severity==2;
+                if severity>crate::streaming::policy::cloud_b456_pressure(backlog,None,jitter) {
+                    self.pressure_reading=unused.map(|(at,_)|at);
+                }
             }
         }else{self.cloud_pressure_since=None;}
     }
@@ -67,6 +80,7 @@ impl AdaptiveBitrate {
         let initial=if home{crate::streaming::policy::home_initial_bps(profile.starting_bitrate(),profile.bitrate_cap())}else{crate::streaming::policy::bounded_link_hint(profile.starting_bitrate(),profile.bitrate_cap(),saved_hint)};
         Self {
             home,home_pressure:false,home_pressure_since:None,cloud_pressure_since:None,cloud_pressure:false,cloud_severe:false,
+            pressure_reading:None,used_reading:None,recovery_windows:0,recovery_ok:false,
             target_bps: if home{initial}else{initial.clamp(MIN_BPS, profile.bitrate_cap())},
             profile,
             window_started: now,
@@ -112,18 +126,35 @@ impl AdaptiveBitrate {
             // Multiple bad frames in a short window are stronger evidence than
             // one lost packet, which NACK may already be repairing.
             let severe=self.cloud_severe||self.damaged_frames>=6||self.packets==0;
+            let before=self.target_bps;
+            let clean=self.damaged_frames==0 && self.packets>0 && !self.cloud_pressure;
+            if clean && self.recovery_ok && now.duration_since(self.window_started)<Duration::from_secs(2) {
+                self.recovery_windows=self.recovery_windows.saturating_add(1);
+            } else { self.recovery_windows=0; }
             if self.damaged_frames >= 2 || self.cloud_pressure || severe {
+                if let Some(at)=self.pressure_reading.take(){self.used_reading=Some(at);}
                 let reduced = crate::streaming::policy::cloud_b456_reduce(self.target_bps,MIN_BPS,severe);
                 changed = reduced != self.target_bps;
                 if changed{crate::diagnostics::step("b456_bitrate",if severe{"SEVERE_REDUCE"}else{"PRESSURE_REDUCE"});}
                 self.target_bps = reduced;
                 self.last_increase = now;
+            } else if self.recovery_windows>=10 && self.target_bps<self.profile.starting_bitrate() {
+                // Probe only back to the profile's normal starting rate. Above
+                // that keep the original 30-second climb and negotiated cap.
+                self.target_bps=(self.target_bps+1_000_000)
+                    .min(self.profile.starting_bitrate()).min(self.profile.bitrate_cap());
+                changed=self.target_bps!=before;
+                self.last_increase=now;
             } else if self.damaged_frames == 0
                 && now.duration_since(self.last_increase) >= CLEAN_INCREASE_INTERVAL {
                 let increased = self.target_bps.saturating_add(CLEAN_INCREASE_STEP_BPS).min(self.profile.bitrate_cap());
                 changed = increased != self.target_bps;
                 self.target_bps = increased;
                 self.last_increase = now;
+            }
+            if changed {
+                self.recovery_windows=0;
+                crate::diagnostics::cloud_rate(before,self.target_bps,self.packets,self.damaged_frames,self.cloud_pressure,self.cloud_severe);
             }
             self.packets = 0;
             self.damaged_frames = 0;
@@ -155,6 +186,51 @@ impl Drop for AdaptiveBitrate{
 mod tests {
     use super::*;
     #[test]
+    fn one_ice_sample_cannot_halve_twice_but_new_damage_still_can() {
+        let mut c=AdaptiveBitrate::with_profile(StreamProfile::Quality);
+        let t=c.window_started;
+        c.target_bps=13_000_000;
+        for second in 1..=3 {
+            let at=t+Duration::from_secs(second);
+            c.packet_received();
+            if second==3 {c.frame_damaged(6);}
+            for now in [at-Duration::from_millis(350),at] {
+                c.observe_cloud_pressure(now,false,Some((t,724_744)),500,false);
+            }
+            c.sample(at);
+            assert_eq!(c.target_bps,if second==3{3_250_000}else{6_500_000});
+        }
+    }
+    #[test]
+    fn fresh_pressure_still_cuts_and_stale_reading_cannot_start_a_cut() {
+        let mut c=AdaptiveBitrate::with_profile(StreamProfile::Quality);
+        let t=c.window_started;
+        for second in 1..=3 {
+            let at=t+Duration::from_secs(second);
+            let sample=if second==1{t-Duration::from_secs(5)}else{at-Duration::from_millis(500)};
+            c.packet_received();
+            for now in [at-Duration::from_millis(350),at] {
+                c.observe_cloud_pressure(now,false,Some((sample,400_000)),500,false);
+            }
+            c.sample(at);
+            assert_eq!(c.target_bps,[6_000_000,3_000_000,2_500_000][second as usize-1]);
+        }
+    }
+    #[test]
+    fn fast_recovery_requires_ten_healthy_windows_and_stops_at_start_rate() {
+        let mut c=AdaptiveBitrate::with_profile(StreamProfile::Quality);
+        let t=c.window_started;
+        c.target_bps=2_500_000;
+        for second in 1..=74 {
+            let at=t+Duration::from_secs(second);
+            c.packet_received();
+            c.observe_cloud_pressure(at,false,Some((at,25_000)),500,second==5);
+            c.sample(at);
+            let expected=match second {1..=14=>2_500_000,15..=24=>3_500_000,25..=34=>4_500_000,35..=44=>5_500_000,_=>6_000_000};
+            assert_eq!(c.target_bps,expected);
+        }
+    }
+    #[test]
     fn never_requests_more_than_15mbps_720p_budget() {
         let start = Instant::now();
         let mut control = AdaptiveBitrate::new();
@@ -184,8 +260,10 @@ mod tests {
     }
     #[test]
     fn recovers_gradually_after_clean_period() {
-        let start = Instant::now();
         let mut control = AdaptiveBitrate::new();
+        // Use the controller's own epoch: otherwise the first simulated
+        // second can end just before the first damage window closes.
+        let start = control.window_started;
         control.packet_received();
         let _ = control.sample(start);
         control.frame_damaged(4);
@@ -196,7 +274,11 @@ mod tests {
             control.packet_received();
             let _ = control.sample(start + WINDOW * i);
         }
-        assert!(control.target_bps >= low);
+        assert!(low<START_BPS);
+        assert_eq!(control.target_bps,low);
+        control.packet_received();
+        control.sample(start+WINDOW*31);
+        assert_eq!(control.target_bps,low+CLEAN_INCREASE_STEP_BPS);
         assert!(control.target_bps <= MAX_BPS);
     }
 }

@@ -55,8 +55,10 @@ pub(crate) struct VideoReceiver {
     late_age_us:u64,unrequested_samples:u64,expired_missing:u64,untracked_missing:u64,unrequested_late:u64,
     last_nack_report: Option<Instant>,
     last_rtp_arrival: Option<(Instant, u32)>,
+    max_rtp_gap_us:u64,
     jitter_us: u64,
     rtt_us:Option<u64>,
+    repair_rtt_us:Option<u64>,
     profile: StreamProfile,
     last_status_damage: (u64, u64),
     cadence:crate::streaming::hud::SourceCadence,
@@ -65,6 +67,7 @@ pub(crate) struct VideoReceiver {
 impl VideoReceiver {
     pub(crate) fn decoded_frame_id(&self)->u64{self.next_frame_id}
     pub(crate) fn waiting_for_keyframe(&self)->bool{self.rtp.waiting_for_keyframe()}
+    pub(super) fn loss_state(&self)->(u64,u64){(self.rtp.losses,self.jitter_us)}
     pub(crate) fn recent_rtp(&self,now:Instant)->bool{self.last_rtp_arrival.is_some_and(|(at,_)|now.saturating_duration_since(at)<Duration::from_millis(250))}
     pub(crate) fn new(
         config: DecoderConfig,
@@ -94,8 +97,10 @@ impl VideoReceiver {
             late_age_us:0,unrequested_samples:0,expired_missing:0,untracked_missing:0,unrequested_late:0,
             last_nack_report: None,
             last_rtp_arrival: None,
+            max_rtp_gap_us:0,
             jitter_us: 0,
             rtt_us:None,
+            repair_rtt_us:None,
             profile: active_stream_profile(),
             last_status_damage: (0, 0),
             cadence:Default::default(),
@@ -116,7 +121,8 @@ impl VideoReceiver {
         self.late_age_us=0;self.unrequested_samples=0;self.expired_missing=0;self.untracked_missing=0;self.unrequested_late=0;
         self.last_nack_report = None;
         self.last_rtp_arrival = None;
-        self.jitter_us = 0;self.rtt_us=None;
+        self.max_rtp_gap_us=0;
+        self.jitter_us = 0;self.rtt_us=None;self.repair_rtt_us=None;
         self.home_last_pressure=None;self.home_grace_ms=0;self.home_grace_changes=0;self.home_extended_packets=0;
         self.cadence=Default::default();
     }
@@ -152,6 +158,9 @@ impl VideoReceiver {
             chosen
         }else{crate::streaming::policy::cloud_b456_reorder_ms(grace_ms,self.jitter_us,self.rtt_us,!self.missing_video_packets.is_empty(),self.rtp.waiting_for_keyframe())};
         self.rtp.set_reorder_grace_ms(grace_ms);
+        if !self.home {
+            self.rtp.repair_before(&packet,&self.missing_video_packets,self.repair_rtt_us,self.jitter_us);
+        }
         self.bitrate.packet_received();
         let sample_stats = self.rtp.receive(&self.decoder, packet, keyframe_requested);
         self.stats.dropped = self
@@ -183,7 +192,7 @@ impl VideoReceiver {
         if self.decoder.reference_loss_pending(){
             self.decoder.begin_resync();self.rtp.wait_for_keyframe();*keyframe_requested=true;
             self.integrity_texture_resyncs=self.integrity_texture_resyncs.saturating_add(1);
-            if !self.home{self.bitrate.frame_damaged(2);}self.stats.dropped=self.stats.dropped.saturating_add(1);
+            self.stats.dropped=self.stats.dropped.saturating_add(1);
             crate::diagnostics::step("b394_reference_loss","TEXTURE_GAP_WAIT_CLEAN_IDR");
         }
         while let Some(result) = self
@@ -219,12 +228,20 @@ impl VideoReceiver {
                 self.last_decoder_error_logged = Some(now);
             }
             self.pending_recovery_log = true;
-            // Home REMB reflects network assembly damage, not a local decoder fault.
-            if !self.home{self.bitrate.frame_damaged(decode_errors.saturating_mul(2));}
+            // Local decoder errors do not establish network congestion.
             self.stats.decode_errors = self.stats.decode_errors.saturating_add(decode_errors);
             self.decoder.reset_decoder();
             self.rtp.wait_for_keyframe();
         }
+    }
+
+    pub(crate) fn take_rtp_gap_us(&mut self,now:Instant)->u64 {
+        let silence=self.last_rtp_arrival.map_or(0,|(at,_)|now.saturating_duration_since(at).as_micros() as u64);
+        std::mem::take(&mut self.max_rtp_gap_us).max(silence)
+    }
+
+    pub(super) fn take_video_work(&mut self) -> crate::diagnostics::VideoWork {
+        std::mem::take(&mut self.rtp.work)
     }
 
     /// RFC3550-style interarrival jitter approximation in microseconds.
@@ -232,6 +249,7 @@ impl VideoReceiver {
     fn observe_rtp_jitter(&mut self, now: Instant, timestamp: u32) {
         if let Some((last_at, last_timestamp)) = self.last_rtp_arrival {
             let elapsed_us = now.saturating_duration_since(last_at).as_micros() as i64;
+            self.max_rtp_gap_us=self.max_rtp_gap_us.max(elapsed_us as u64);
             let media_us = (timestamp.wrapping_sub(last_timestamp) as i32 as i64)
                 .saturating_mul(1_000_000) / 90_000;
             let delta = elapsed_us.saturating_sub(media_us).unsigned_abs().min(250_000);
@@ -287,7 +305,11 @@ impl VideoReceiver {
         // Avoid scanning the entire tracker on every RTP packet or pump.
         if self.missing_video_packets.first().is_none_or(|(_,at,_)|now.saturating_duration_since(*at)<=NACK_EXPIRY){return;}
         let before=self.missing_video_packets.len();self.missing_video_packets.retain(|(_,at,_)|now.saturating_duration_since(*at)<=NACK_EXPIRY);self.expired_missing=self.expired_missing.saturating_add((before-self.missing_video_packets.len()) as u64);}
-    pub(crate) fn set_rtt_us(&mut self,rtt:Option<u64>){self.rtt_us=rtt;}
+    pub(super) fn set_rtt(&mut self,reading:Option<crate::streaming::hud::RttReading>,now:Instant){
+        let age=reading.map(|r|now.saturating_duration_since(r.observed_at));
+        self.rtt_us=reading.filter(|_|age.is_some_and(|a|a<Duration::from_secs(10))).map(|r|r.current_us);
+        self.repair_rtt_us=reading.filter(|_|age.is_some_and(|a|a<Duration::from_secs(4))).map(|r|r.current_us);
+    }
     fn nack_grace_ms(&self)->u64{let base=if self.profile==StreamProfile::LowLatency || self.rtp.waiting_for_keyframe(){12}else{crate::streaming::policy::nack_grace_ms(crate::settings::latency_mode(),self.late_age_us,self.unrequested_samples)};crate::streaming::policy::rtt_nack_grace_ms(base,self.jitter_us,self.rtt_us,self.rtp.waiting_for_keyframe())}
     pub(crate) fn request_nack(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
         self.expire_missing(now);
@@ -345,9 +367,9 @@ impl VideoReceiver {
 
     /// RTCP REMB is a bounded receiver request; the service may ignore it.
     /// Never send 1080p/1440p metadata or renegotiate a larger decoder surface.
-    pub(crate) fn adapt_bitrate(&mut self, peer: &mut RTCPeerConnection, now: Instant) {
+    pub(crate) fn adapt_bitrate(&mut self, peer: &mut RTCPeerConnection, now: Instant,reading:Option<crate::streaming::hud::RttReading>) {
         if self.home{self.bitrate.observe_home_pressure(now,self.decoder.pending_count()>=4,self.jitter_us,self.rtt_us);}
-        else{self.bitrate.observe_cloud_pressure(now,self.decoder.pending_count()>=4,self.rtt_us,self.jitter_us);}
+        else{self.bitrate.observe_cloud_pressure(now,self.decoder.pending_count()>=4,reading.map(|r|(r.observed_at,r.current_us)),self.jitter_us,self.rtp.waiting_for_keyframe());}
         let Some(bitrate) = self.bitrate.sample(now) else { return; };
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
             && let Some(mut receiver) = peer.rtp_receiver(receiver_id) {

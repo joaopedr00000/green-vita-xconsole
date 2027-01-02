@@ -1,7 +1,7 @@
 //! Experimental live backend, from hardware-tested B437 internal_mode80.
 use super::memory::CdramBlock;
 use anyhow::{Result,ensure};
-use std::{ffi::c_void,sync::{OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}},time::Instant};
+use std::{ffi::c_void,sync::{OnceLock,atomic::{AtomicBool,Ordering}},time::Instant};
 use vitasdk_sys::*;
 // B457: optional native low delay on the existing internal Mode80 backend.
 // Marker restores the exact B456 initialization path on next launch.
@@ -47,9 +47,6 @@ pub(super) fn poisoned()->bool{POISONED.load(Ordering::Acquire)}
 pub(super) fn lifecycle(stage:&'static str,rc:i32){if rc<0{POISONED.store(true,Ordering::Release);crate::diagnostics::internal_api_event(stage,rc,0);}}
 pub(super) struct FrameMemory(pub(super) Option<CdramBlock>);
 impl Drop for FrameMemory{fn drop(&mut self){if poisoned(){if let Some(b)=self.0.take(){std::mem::forget(b);}}}}
-static SUBMIT_N:AtomicU64=AtomicU64::new(0);static SUBMIT_US:AtomicU64=AtomicU64::new(0);
-static GET_N:AtomicU64=AtomicU64::new(0);static GET_US:AtomicU64=AtomicU64::new(0);
-pub(super) fn report(){let n=SUBMIT_N.swap(0,Ordering::Relaxed);let u=SUBMIT_US.swap(0,Ordering::Relaxed);let g=GET_N.swap(0,Ordering::Relaxed);let v=GET_US.swap(0,Ordering::Relaxed);crate::diagnostics::internal_api_window(n,u,g,v);}
  const MAX_BYTES:u32=64*1024*1024;
  #[repr(C)]
  pub(super) struct InternalControl{mem_buf:SceAvcdecBuf,mem_uid:SceUID,va_context:SceUIntVAddr,context_size:u32}
@@ -111,16 +108,19 @@ pub(super) fn init_internal(info:SceVideodecQueryInitInfoHwAvcdec)->Result<Codec
  crate::diagnostics::internal_api_event("init_library",r,size);
  if r<0{lifecycle("init_library_failed",r);anyhow::bail!("InitLibraryWithUnmapMemInternal: {r:#x}");}Ok(mem)
  }}
-pub(super) fn decode(ctrl:&mut SceAvcdecCtrl,au:&mut SceAvcdecAu,out:&mut SceAvcdecArrayPicture,state:&mut i32,pull:bool)->Result<i32>{
+pub(super) fn decode(ctrl:&mut SceAvcdecCtrl,au:&mut SceAvcdecAu,out:&mut SceAvcdecArrayPicture,state:&mut i32,pull:bool,window:&mut super::timing::ApiWindow)->Result<i32>{
  unsafe{
- if !pull{
- let at=Instant::now();let r=sceAvcdecDecodeAuInternal(ctrl,au,state);
- SUBMIT_N.fetch_add(1,Ordering::Relaxed);SUBMIT_US.fetch_add(at.elapsed().as_micros()as u64,Ordering::Relaxed);
- ensure!(r>=0,"DecodeAuInternal: {r:#x}");
- }
+ let bytes=au.es.size;
  let mut wp:SceAvcdecPicture=std::mem::zeroed();let mut ptr=&mut wp as *mut _;
  let mut work=SceAvcdecArrayPicture{numOfOutput:0,numOfElm:0,pPicture:&mut ptr};
- let at=Instant::now();let r=sceAvcdecDecodeGetPictureWithWorkPictureInternal(ctrl,out,&mut work,state);
- GET_N.fetch_add(1,Ordering::Relaxed);GET_US.fetch_add(at.elapsed().as_micros()as u64,Ordering::Relaxed);
+ let start=Instant::now();
+ if !pull{
+    let r=sceAvcdecDecodeAuInternal(ctrl,au,state);
+    ensure!(r>=0,"DecodeAuInternal: {r:#x}");
+ }
+ let at=if pull{start}else{Instant::now()};
+ let r=sceAvcdecDecodeGetPictureWithWorkPictureInternal(ctrl,out,&mut work,state);
+ let get_us=at.elapsed().as_micros() as u64;
+ window.record(bytes,(!pull).then(||at.duration_since(start).as_micros() as u64),get_us);
  ensure!(work.numOfOutput==0,"unexpected internal work-picture output");Ok(r)
  }}

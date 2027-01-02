@@ -1,13 +1,12 @@
 use crate::streaming::video::{STREAM_HEIGHT, STREAM_WIDTH, VideoDecodeWorker};
-use bytes::Bytes;
+mod assembly;
+use assembly::{FrameAssembly, PendingVideoFrame};
 use h264_reader::annexb::AnnexBReader;
 use h264_reader::nal::sps::{SeqParameterSet, PicOrderCntType};
 use h264_reader::nal::{Nal, RefNal, UnitType};
 use h264_reader::push::NalInterest;
 use rtc::rtp::Packet;
-use rtc::rtp::codec::h264::H264Packet;
 use rtc::rtp::codec::opus::OpusPacket;
-use rtc::rtp::packetizer::Depacketizer;
 use rtc_media::io::sample_builder::SampleBuilder;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -17,7 +16,6 @@ const MAX_PENDING_AUDIO_PACKETS: usize = 32;
 // Bounded to roughly two frames so Vita latency stays low.
 const DEFAULT_VIDEO_REORDER_GRACE: std::time::Duration = std::time::Duration::from_millis(32);
 const MAX_HELD_FUTURE_PACKETS: usize = 48;
-const MAX_H264_ACCESS_UNIT_BYTES: usize = 2 * 1024 * 1024;
 const VIDEO_RTP_CLOCK_RATE: u32 = 90_000;
 const AUDIO_MAX_LATE_PACKETS: u16 = 32;
 const LOW_FPS_DAMAGE_LIMIT: u8 = 8;
@@ -77,7 +75,8 @@ impl AudioRtp {
 }
 
 pub(super) struct VideoRtp {
-    depacketizer: H264Packet,
+    pub(super) work: crate::diagnostics::VideoWork,
+    pub(super) losses: u64,
     pending: Option<PendingVideoFrame>,
     next_sequence: Option<u16>,
     last_frame_timestamp: Option<u32>,
@@ -95,99 +94,11 @@ pub(super) struct VideoRtp {
     reorder_grace: std::time::Duration,
 }
 
-struct PendingVideoFrame {
-    timestamp: u32,
-    first_packet_at: Instant,
-    packets: Vec<Packet>,
-}
-
-enum FrameAssembly {
-    Pending,
-    Complete { data: Bytes, marker_sequence: u16 },
-    Invalid,
-}
-
-impl PendingVideoFrame {
-    fn new(packet: Packet) -> Self {
-        Self {
-            timestamp: packet.header.timestamp,
-            first_packet_at: Instant::now(),
-            packets: vec![packet],
-        }
-    }
-
-    fn insert(&mut self, packet: Packet) {
-        if !self
-            .packets
-            .iter()
-            .any(|existing| existing.header.sequence_number == packet.header.sequence_number)
-        {
-            self.packets.push(packet);
-        }
-    }
-
-    fn marker_sequence(&self) -> Option<u16> {
-        self.packets
-            .iter()
-            .find(|packet| packet.header.marker)
-            .map(|packet| packet.header.sequence_number)
-    }
-
-    fn assemble(
-        &self,
-        depacketizer: &mut H264Packet,
-        expected_sequence: Option<u16>,
-        strict:bool,
-    ) -> FrameAssembly {
-        let Some(marker_sequence) = self.marker_sequence() else {
-            return FrameAssembly::Pending;
-        };
-        let mut packets = self.packets.iter().collect::<Vec<_>>();
-        packets.sort_unstable_by_key(|packet| {
-            std::cmp::Reverse(marker_sequence.wrapping_sub(packet.header.sequence_number))
-        });
-        let Some(first) = packets.first() else {
-            return FrameAssembly::Pending;
-        };
-        if expected_sequence.is_some_and(|expected| first.header.sequence_number != expected)
-            || !depacketizer.is_partition_head(&first.payload)
-        {
-            return FrameAssembly::Pending;
-        }
-        if packets.windows(2).any(|pair| {
-            pair[1].header.sequence_number != pair[0].header.sequence_number.wrapping_add(1)
-        }) {
-            return FrameAssembly::Pending;
-        }
-
-        *depacketizer = H264Packet::default();
-        let mut data = Vec::new();
-        let mut fragments=crate::streaming::policy::FuIntegrity::default();
-        for packet in packets {
-            if strict&&!fragments.observe(&packet.payload){*depacketizer=H264Packet::default();return FrameAssembly::Invalid;}
-            let Ok(nalu) = depacketizer.depacketize(&packet.payload) else {
-                *depacketizer = H264Packet::default();
-                return FrameAssembly::Invalid;
-            };
-            data.extend_from_slice(&nalu);
-            if data.len() > MAX_H264_ACCESS_UNIT_BYTES {
-                *depacketizer = H264Packet::default();
-                return FrameAssembly::Invalid;
-            }
-        }
-        *depacketizer = H264Packet::default();
-        if strict&&!fragments.complete(){return FrameAssembly::Invalid;}
-        FrameAssembly::Complete {
-            data: Bytes::from(data),
-            marker_sequence,
-        }
-    }
-}
-
 impl VideoRtp {
     pub(super) fn new() -> Self {
         Self {
-            depacketizer: H264Packet::default(),
+            work: Default::default(),
+            losses: 0,
             pending: None,
             next_sequence: None,
             last_frame_timestamp: None,
@@ -217,6 +128,18 @@ impl VideoRtp {
         self.waiting_for_keyframe = true;
     }
 
+    pub(super) fn repair_before(&mut self, packet:&Packet, missing:&[(u16,Instant,bool)],
+                                rtt_us:Option<u64>, jitter_us:u64) {
+        if missing.is_empty() || self.waiting_for_keyframe() {return;}
+        if let Some(pending)=self.pending.as_mut()
+            && timestamp_is_newer(packet.header.timestamp,pending.timestamp)
+        {
+            let next=self.held_future.first().unwrap_or(packet).header.sequence_number;
+            pending.allow_repair(self.next_sequence,next,missing,self.reorder_grace.as_millis() as u64,
+                                 rtt_us,jitter_us);
+        }
+    }
+
     /// Keep a small frame lookahead when a newer timestamp arrives before
     /// the old frame's missing RTP packet. NACK then has one brief chance to
     /// repair it instead of us immediately discarding the whole frame.
@@ -230,19 +153,16 @@ impl VideoRtp {
         if let Some(pending) = &self.pending
             && pending.timestamp != packet.header.timestamp
             && timestamp_is_newer(packet.header.timestamp, pending.timestamp) {
-            if pending.first_packet_at.elapsed() < self.reorder_grace
+            if pending.can_wait(self.reorder_grace)
                 && self.held_future.len() < MAX_HELD_FUTURE_PACKETS
-                && self.held_future.first().is_none_or(|item|
-                    item.header.timestamp == packet.header.timestamp)
+                && let Some(index)=assembly::future_index(&self.held_future,packet.header.timestamp,pending.repair.is_some())
             {
-                self.held_future.push(packet);
+                self.held_future.insert(index,packet);
                 return combined;
             }
-            // The wait expired or the next frame has started. Handle buffered
-            // RTP in arrival order before the newest timestamp.
-            let buffered = std::mem::take(&mut self.held_future);
-            for item in buffered {
-                combined.merge(self.receive_one(worker, item, keyframe_requested));
+            // Deadline, packet cap or timestamp limit. Flush in frame order.
+            for item in std::mem::take(&mut self.held_future) {
+                combined.merge(self.receive_one(worker,item,keyframe_requested));
             }
         }
         combined.merge(self.receive_one(worker, packet, keyframe_requested));
@@ -250,9 +170,15 @@ impl VideoRtp {
             && self.pending.as_ref().is_none_or(|pending|
                 pending.timestamp == self.held_future[0].header.timestamp)
         {
-            let buffered = std::mem::take(&mut self.held_future);
-            for item in buffered {
-                combined.merge(self.receive_one(worker, item, keyframe_requested));
+            let first=self.held_future[0].header.timestamp;
+            for item in std::mem::take(&mut self.held_future) {
+                // If the repaired frame was followed by another partial
+                // frame, keep the second timestamp available for its repair.
+                if item.header.timestamp!=first && self.pending.as_ref().is_some_and(|p|p.timestamp==first) {
+                    self.held_future.push(item);
+                } else {
+                    combined.merge(self.receive_one(worker,item,keyframe_requested));
+                }
             }
         }
         combined
@@ -260,7 +186,7 @@ impl VideoRtp {
 
     pub(super) fn expire_held(&mut self,worker:&VideoDecodeWorker,keyframe_requested:&mut bool)->VideoSampleStats{
         let mut stats=VideoSampleStats::default();
-        if !self.held_future.is_empty()&&self.pending.as_ref().is_none_or(|p|p.first_packet_at.elapsed()>=self.reorder_grace){
+        if !self.held_future.is_empty()&&self.pending.as_ref().is_none_or(|p|!p.can_wait(self.reorder_grace)){
             let buffered=std::mem::take(&mut self.held_future);
             for packet in buffered{stats.merge(self.receive_one(worker,packet,keyframe_requested));}
         }
@@ -289,10 +215,10 @@ impl VideoRtp {
                 return stats;
             }
             if let Some(incomplete) = self.pending.take() {
+                if incomplete.repair.is_some(){self.work.repair_misses+=1;}
                 self.next_sequence = incomplete
-                    .marker_sequence()
+                    .marker
                     .map(|sequence| sequence.wrapping_add(1));
-                self.depacketizer = H264Packet::default();
                 *keyframe_requested = true;
                 self.record_damage(worker);
                 frame_was_damaged = true;
@@ -312,13 +238,11 @@ impl VideoRtp {
             pending.insert(packet);
         }
 
-        let assembly = self
-            .pending
-            .as_ref()
-            .map(|pending| pending.assemble(&mut self.depacketizer, self.next_sequence,worker.integrity_enabled()));
-        let Some(assembly) = assembly else {
-            return stats;
-        };
+        let Some(pending) = self.pending.as_ref() else { return stats; };
+        if pending.marker.is_none() && !pending.invalid { return stats; }
+        let start = Instant::now();
+        let assembly = pending.assemble(self.next_sequence, worker.integrity_enabled());
+        self.work.assemble_us += start.elapsed().as_micros() as u64;
         let (data, marker_sequence) = match assembly {
             FrameAssembly::Pending => return stats,
             FrameAssembly::Invalid => {
@@ -336,6 +260,7 @@ impl VideoRtp {
             } => (data, marker_sequence),
         };
         let completed = self.pending.take().expect("assembled pending video frame");
+        if completed.repair.is_some(){self.work.repairs+=1;}
         // Record both average and worst-case RTP assembly time for the stream HUD.
         let assembly_us = completed.first_packet_at.elapsed().as_micros() as u64;
         crate::streaming::video::metrics::METRICS
@@ -362,7 +287,11 @@ impl VideoRtp {
         }
         self.last_frame_timestamp = Some(completed.timestamp);
 
+        let inspect_start = Instant::now();
         let unit = inspect_h264_access_unit(&data);
+        self.work.inspect_us += inspect_start.elapsed().as_micros() as u64;
+        self.work.bytes += data.len();
+        self.work.idrs += usize::from(unit.has_idr);
         stats.encoded_resolution = unit.resolution;
         let sample_too_large = unit
             .resolution
@@ -419,7 +348,7 @@ impl VideoRtp {
             if clean_idr{crate::diagnostics::step("b445_recovery","IDR_BEFORE_PREPARED_REQUEST_NEXT");}
             return stats;
         }
-        if !worker.submit_access_unit(data.to_vec(),period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
+        if !worker.submit_access_unit(data,period,clean_idr,completed.timestamp,unit.nal_mask,unit.resolution,feed_period_us) {
             // Public: drain accepted prefix. Internal: prepare once and await clean IDR.
             // A saturated queue is not an AVCDEC error.
             stats.queue_rejected=stats.queue_rejected.saturating_add(1);
@@ -439,7 +368,9 @@ impl VideoRtp {
         }
         if let Some((w,h))=unit.resolution{
             if clean_idr{self.accepted_size=Some((w,h));}
-            inspect_decoder_sps(&data);
+            if let Some(sps) = unit.sps {
+                crate::diagnostics::decoder_sps_info(sps.profile,sps.flags,sps.level,sps.refs,sps.restriction,sps.poc2,false);
+            }
             if unit.has_idr{crate::diagnostics::decoder_negotiated_info(w,h,unit.has_pps);}
         }
         if self.queue_recovery.accepted(unit.has_idr){
@@ -469,6 +400,7 @@ impl VideoRtp {
         // so do not continue dependent pictures on an uncertain chain.
         // No added reorder wait. The previous good image remains displayed.
         if worker.integrity_enabled(){
+            self.losses=self.losses.saturating_add(1);
             worker.begin_resync();self.waiting_for_keyframe=true;self.needs_clean_idr=true;self.damage_score=0;
             crate::diagnostics::step("b394_reference_loss","INCOMPLETE_OR_INVALID_AU_WAIT_CLEAN_IDR");
             return;
@@ -506,14 +438,21 @@ fn timestamp_is_newer(candidate: u32, reference: u32) -> bool {
 }
 
 struct AccessUnitInfo {
+    sps: Option<SpsInfo>,
     has_idr: bool,
     has_pps:bool,
     nal_mask:u32,
     resolution: Option<(u32, u32)>,
 }
 
+struct SpsInfo {
+    profile: u8, flags: u8, level: u8, refs: u32,
+    restriction: Option<(u32,u32)>, poc2: bool,
+}
+
 fn inspect_h264_access_unit(data: &[u8]) -> AccessUnitInfo {
     let mut info = AccessUnitInfo {
+        sps: None,
         has_idr: false,
         has_pps:false,
         nal_mask:0,
@@ -532,9 +471,20 @@ fn inspect_h264_access_unit(data: &[u8]) -> AccessUnitInfo {
             UnitType::PicParameterSet => { info.has_pps=true; NalInterest::Ignore }
             UnitType::SeqParameterSet => {
                 if nal.is_complete() {
-                    info.resolution = SeqParameterSet::from_bits(nal.rbsp_bits())
-                        .and_then(|sps| sps.pixel_dimensions())
-                        .ok();
+                    use std::io::Read;
+                    let parsed = SeqParameterSet::from_bits(nal.rbsp_bits()).ok();
+                    info.resolution = parsed.as_ref().and_then(|sps| sps.pixel_dimensions().ok());
+                    info.sps = parsed.and_then(|sps| {
+                        let mut header = [0; 4];
+                        nal.reader().read_exact(&mut header).ok()?;
+                        Some(SpsInfo {
+                            profile: header[1], flags: header[2], level: header[3],
+                            refs: sps.max_num_ref_frames,
+                            restriction: sps.vui_parameters.as_ref().and_then(|v| v.bitstream_restrictions.as_ref())
+                                .map(|r| (r.max_num_reorder_frames,r.max_dec_frame_buffering)),
+                            poc2: matches!(&sps.pic_order_cnt,PicOrderCntType::TypeTwo),
+                        })
+                    });
                 }
                 NalInterest::Buffer
             }
@@ -544,32 +494,4 @@ fn inspect_h264_access_unit(data: &[u8]) -> AccessUnitInfo {
     reader.push(data);
     reader.reset();
     info
-}
-
-fn start_code(data:&[u8],from:usize)->Option<(usize,usize)>{
-    let mut i=from;
-    while i+3<=data.len(){
-        if data[i..].starts_with(&[0,0,0,1]){return Some((i,i+4));}
-        if data[i..].starts_with(&[0,0,1]){return Some((i,i+3));}
-        i+=1;
-    }None
-}
-fn inspect_decoder_sps(data:&[u8]){
-    let Some((_,mut start))=start_code(data,0) else{return;};
-    loop{
-        let next=start_code(data,start);
-        let end=next.map_or(data.len(),|v|v.0);
-        let mut nal_end=end;
-        while nal_end>start && data[nal_end-1]==0{nal_end-=1;}
-        let n=&data[start..nal_end];
-        if n.first().is_some_and(|b|b&0x9f==7) && n.len()>=5 && n.len()<=4096 {
-            if let Ok(sps)=SeqParameterSet::from_bits(RefNal::new(n,&[],true).rbsp_bits()){
-                let restriction=sps.vui_parameters.as_ref().and_then(|v|v.bitstream_restrictions.as_ref())
-                    .map(|r|(r.max_num_reorder_frames,r.max_dec_frame_buffering));
-                let poc2=matches!(&sps.pic_order_cnt,PicOrderCntType::TypeTwo);
-                crate::diagnostics::decoder_sps_info(n[1],n[2],n[3],sps.max_num_ref_frames,restriction,poc2,false);
-            }
-        }
-        match next{Some((_,s))=>start=s,None=>break}
-    }
 }

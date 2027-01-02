@@ -2,11 +2,22 @@
 use std::time::{Duration,Instant};
 #[derive(Clone,Debug,Default)]
 pub(crate) struct PlaybackMetrics {
+    pub gap_max_us:u64,pub gap_session_max_us:u64,pub long_gaps:u64,
     pub decoded:u64,pub presented:u64,pub rtp_avg_us:u64,pub rtp_max_us:u64,
     pub decode_us:u64,pub queue_age_us:u64,pub input_us:u64,pub display_us:u64,pub pipeline_us:u64,
     pub audio_ms:u64,pub audio_queued_ms:u64,pub audio_arrival_us:u64,pub audio_trim_frames:u64,pub telemetry_missed:u64,pub underruns:u64,pub audio_drops:u64,pub skipped:u64,pub replaced:u64,
     pub queue_full:u64,pub resyncs:u64,pub resets:u64,
     pub stages:Option<PresentedStages>,pub pipeline_avg_us:u64,pub pipeline_max_us:u64,pub stage_samples:u64,pub queue_depth:u64,pub stale_handoffs:u64,pub output_replacements:u64,pub catch_up_replacements:u64,pub frame_wakes:u64,pub idle_swaps_saved:u64,pub pipeline_p95_us:u64,pub gap_p95_us:u64,
+}
+pub(crate) fn long_gap(gap_us:u64,cadence:u8)->bool {
+    match cadence {60=>gap_us>=33_333,30=>gap_us>=66_666,_=>gap_us>=100_000}
+}
+#[cfg(test)]
+#[test]
+fn long_gap_respects_cadence(){
+    assert!(!long_gap(33_332,60));assert!(long_gap(33_333,60));
+    assert!(!long_gap(50_000,30));assert!(long_gap(66_666,30));
+    assert!(!long_gap(70_000,0));assert!(long_gap(100_000,0));
 }
 #[derive(Clone,Debug)]
 pub(crate) struct StreamHud {

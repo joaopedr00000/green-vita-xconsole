@@ -20,6 +20,23 @@ impl Samples{
 }
 #[derive(Clone,Copy,Debug,Default)]
 pub(crate) struct Report{pub phase:u8,pub seconds:u64,pub mode:u8,pub profile:u8,pub cadence:u8,pub pipeline:Distribution,pub gap:Distribution,pub claim:Distribution,pub decoder_age:Distribution,pub presented:u64,pub unmatched:u64,pub direct_wakes:u64}
+impl Report {
+    // Compare complete 60 fps windows to the median p95/p99 from the 15
+    // B471 NV12 windows. Keep incomplete, 30 fps and stalled runs distinct.
+    pub(crate) fn target_verdict(&self, target_us:u64) -> &'static str {
+        if self.cadence != 60 { return "OTHER_CADENCE"; }
+        let p = self.pipeline;
+        if self.seconds != WINDOW || self.unmatched != 0 || p.omitted != 0 ||
+           p.count == 0 || p.count != self.presented || self.gap.count + 1 != p.count {
+            return "INCOMPLETE";
+        }
+        if p.count < 3528 || self.gap.max >= 100_000 || p.max >= 100_000 ||
+           p.p95 > 23_680 || p.p99 > 38_057 {
+            return "UNSTABLE";
+        }
+        if p.median <= target_us { "PASS" } else { "ABOVE_TARGET" }
+    }
+}
 static STATUS:Mutex<Report>=Mutex::new(Report{phase:0,seconds:0,mode:0,profile:0,cadence:0,pipeline:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},gap:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},claim:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},decoder_age:Distribution{count:0,min:0,avg:0,median:0,p95:0,p99:0,max:0,omitted:0},presented:0,unmatched:0,direct_wakes:0});
 pub(crate) fn status()->Report{STATUS.lock().map(|s|*s).unwrap_or_default()}
 fn publish(r:Report){if let Ok(mut s)=STATUS.lock(){*s=r;}}
@@ -86,6 +103,29 @@ impl Benchmark{
 #[cfg(test)]
 mod tests{
     use super::*;use std::time::Duration;
+    #[test]
+    fn target_needs_verified_throughput_and_stable_tails() {
+        let mut r=Report{cadence:60,seconds:60,presented:3528,
+            pipeline:Distribution{count:3528,median:12_000,p95:23_680,p99:38_057,max:60_000,..Default::default()},
+            gap:Distribution{count:3527,max:60_000,..Default::default()},..Default::default()};
+        assert_eq!(r.target_verdict(12_000),"PASS");
+        r.pipeline.median+=1;
+        assert_eq!(r.target_verdict(12_000),"ABOVE_TARGET");
+        assert_eq!(r.target_verdict(16_000),"PASS");
+        r.pipeline.median=11_500;
+        r.pipeline.p95+=1;
+        assert_eq!(r.target_verdict(12_000),"UNSTABLE");
+        r.pipeline.p95-=1;
+        r.gap.max=100_000;
+        assert_eq!(r.target_verdict(12_000),"UNSTABLE");
+        r.gap.max=60_000;
+        r.pipeline.count-=1;r.presented-=1;r.gap.count-=1;
+        assert_eq!(r.target_verdict(12_000),"UNSTABLE");
+        r.unmatched=1;
+        assert_eq!(r.target_verdict(12_000),"INCOMPLETE");
+        r.cadence=30;
+        assert_eq!(r.target_verdict(12_000),"OTHER_CADENCE");
+    }
     #[test]fn percentile_nearest_rank_and_exact_extrema(){
         let mut s=Samples::default();for n in (1..=100).rev(){s.add(n);}
         let r=s.finish();assert_eq!((r.count,r.min,r.avg,r.median,r.p95,r.p99,r.max,r.omitted),(100,1,50,50,95,99,100,0));

@@ -55,7 +55,12 @@ pub(crate) struct RtcSession<B: RtcSessionBackend> {
     pub(crate) audio: AudioReceiver,
     home:bool,
     last_keyframe_request: Option<Instant>,
-    deferred_home_keyframe: bool,
+    last_pli_loss: u64,
+    last_fast_pli: Option<Instant>,
+    deferred_keyframe: bool,
+    last_pump:Option<Instant>,
+    last_cycle: crate::diagnostics::RtcCycle,
+    rtc_window: crate::diagnostics::RtcWindow,
     last_decoded_at:Option<Instant>,
     last_decoded_id:u64,
     stall_pli_sent:bool,
@@ -87,7 +92,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             audio: AudioReceiver::new(config.audio_sample_rate, config.audio_payload_type),
             home:config.home,
             last_keyframe_request: None,
-            deferred_home_keyframe: false,
+            last_pli_loss:0, last_fast_pli:None,
+            deferred_keyframe:false,last_pump:None,
+            last_cycle:Default::default(),rtc_window:Default::default(),
             last_decoded_at:None,last_decoded_id:0,stall_pli_sent:false,
             initial_video_watchdog_started_at: None,
             last_initial_video_keyframe_request: None,
@@ -127,8 +134,16 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     }
 
     pub async fn pump(&mut self) -> Result<Vec<RTCIceCandidateInit>> {
+        let start=Instant::now();
+        if let Some(last)=self.last_pump.replace(start) {
+            self.rtc_window.observe(start.saturating_duration_since(last).as_micros() as u64,
+                std::mem::take(&mut self.last_cycle));
+        }
         self.transport.flush(&mut self.peer).await;
-        self.transport.receive(&mut self.peer);
+        let receive_start = Instant::now();
+        let (datagrams, budget_hit) = self.transport.receive(&mut self.peer, receive_start);
+        let media_start = Instant::now();
+        self.video.set_rtt(self.rtt,media_start);
         let gathered_candidates = self.handle_peer_events();
         let mut keyframe_requested = self.handle_peer_messages();
         self.video.expire_video_hold(&mut keyframe_requested);
@@ -163,16 +178,15 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             keyframe_requested|=crate::streaming::policy::home_keyframe_due(self.video.waiting_for_keyframe(),stalled,self.video.recent_rtp(now));
         }
         // Cloud: retry only during a real post-startup stall with ongoing RTP
-        // and a broken reference chain; preserve the global 500ms PLI cooldown.
+        // and a broken reference chain. Repeated retries stay at 500 ms.
         if !self.home&&self.connection_state==RTCPeerConnectionState::Connected&&self.video.received_packet{
             let stalled=self.last_decoded_at.is_none_or(|at|now.saturating_duration_since(at)>=Duration::from_millis(250));
             keyframe_requested|=crate::streaming::policy::home_keyframe_due(self.video.waiting_for_keyframe(),stalled,self.video.recent_rtp(now));
         }
         self.request_keyframe(keyframe_requested, now);
         if self.connection_state == RTCPeerConnectionState::Connected {
-            self.video.set_rtt_us(self.rtt.as_ref().filter(|r|r.age()<Duration::from_secs(10)).map(|r|r.current_us));
             self.video.request_nack(&mut self.peer, now);
-            self.video.adapt_bitrate(&mut self.peer, now);
+            self.video.adapt_bitrate(&mut self.peer, now,self.rtt);
         }
         if let Some((status,mut hud)) = self.video.status(now) {
             let (rx,tx,rp,tp,errors)=self.transport.counters();
@@ -182,6 +196,8 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             hud.rx_total=rx;hud.tx_total=tx;hud.rx_packets=rp;hud.tx_packets=tp;hud.socket_errors=errors;
             hud.server=self.backend.server_video_size();
             self.sample_rtt(now);hud.rtt=self.rtt;
+            crate::diagnostics::flow_window(&hud,std::mem::take(&mut self.rtc_window),
+                self.video.take_rtp_gap_us(now),self.transport.take_udp_gap_us(now));
             crate::diagnostics::hud_metrics(&hud);
             self.hud=Some(hud);
             self.status = if let Some((width, height)) = self.backend.server_video_size() {
@@ -192,7 +208,16 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             eprintln!("{}", self.status);
         }
 
+        let flush_start = Instant::now();
         self.transport.flush(&mut self.peer).await;
+        let end = Instant::now();
+        self.last_cycle = crate::diagnostics::RtcCycle {
+            total_us: end.duration_since(start).as_micros() as u64,
+            send_us: (receive_start.duration_since(start) + end.duration_since(flush_start)).as_micros() as u64,
+            receive_us: media_start.duration_since(receive_start).as_micros() as u64,
+            media_us: now.duration_since(media_start).as_micros() as u64,
+            datagrams, budget_hit, video: self.video.take_video_work(),
+        };
         Ok(gathered_candidates)
     }
 
@@ -314,18 +339,27 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     }
 
     fn request_keyframe(&mut self, requested: bool, now: Instant) {
+        if !requested && !self.deferred_keyframe {return;}
+        let waiting=self.video.waiting_for_keyframe();
+        let (loss,jitter)=self.video.loss_state();
         let cooldown_elapsed = self.last_keyframe_request.is_none_or(|requested_at| {
             now.duration_since(requested_at) >= KEYFRAME_REQUEST_COOLDOWN
         });
-        // Do not invite a clean IDR while native recreation is still running.
-        // The waiting-for-IDR retry in pump reissues after preparation.
-        if self.home&&!self.video.waiting_for_keyframe(){self.deferred_home_keyframe=false;}
-        if !self.video.keyframe_decoder_ready(){
-            if self.home&&requested{self.deferred_home_keyframe=true;}
-            return;
+        let elapsed_ms=|at:Option<Instant>|at.map_or(u64::MAX,|t|now.saturating_duration_since(t).as_millis() as u64);
+        let fast=!self.home && !cooldown_elapsed && waiting && self.video.recent_rtp(now)
+            && crate::streaming::policy::accelerated_pli(
+                self.last_pli_loss!=0 && loss!=self.last_pli_loss,
+                elapsed_ms(self.last_keyframe_request),elapsed_ms(self.last_fast_pli),
+                self.rtt.filter(|r|elapsed_ms(Some(r.observed_at))<4000).map(|r|r.current_us),jitter);
+        // Carry one request across asynchronous decoder preparation. A clean
+        // frame arriving by itself cancels the pending request.
+        if !crate::streaming::policy::keyframe_due(&mut self.deferred_keyframe,requested,
+            waiting,self.video.keyframe_decoder_ready(),cooldown_elapsed||fast){return;}
+        if fast {
+            self.last_fast_pli=Some(now);
+            crate::diagnostics::step("b478_recovery","EARLY_PLI_NEW_LOSS");
         }
-        if !(requested||self.deferred_home_keyframe)||!cooldown_elapsed{return;}
-        self.deferred_home_keyframe=false;
+        self.last_pli_loss=if waiting {loss}else{0};
         self.last_keyframe_request = Some(now);
         if self.home{crate::diagnostics::step("home_recovery","KEYFRAME_REQUEST");}else{crate::diagnostics::step("b394_integrity_pli","KEYFRAME_REQUEST");}
         self.backend.notify_keyframe_requested(&mut self.peer);

@@ -227,6 +227,25 @@ pub fn home_next_bps(current:u32,cap:u32,bad:bool,clean:bool,clean_secs:u64)->u3
  else{current}
 }
 pub fn home_keyframe_due(waiting:bool,stalled:bool,recent_rtp:bool)->bool{recent_rtp&&stalled&&waiting}
+pub fn keyframe_due(deferred:&mut bool,requested:bool,waiting:bool,ready:bool,cooldown_elapsed:bool)->bool{
+    *deferred=waiting && (*deferred || requested);
+    if !ready || !cooldown_elapsed || !(requested || *deferred) {return false;}
+    *deferred=false;
+    true
+}
+#[cfg(test)]
+#[test]
+fn defer_until_prepared_and_cancel_on_independent_idr() {
+    let mut pending=false;
+    assert!(!keyframe_due(&mut pending,true,true,false,true));
+    assert!(!keyframe_due(&mut pending,false,true,true,false));
+    assert!(keyframe_due(&mut pending,false,true,true,true));
+    assert!(!keyframe_due(&mut pending,false,true,true,true));
+    assert!(!keyframe_due(&mut pending,true,true,false,true));
+    assert!(!keyframe_due(&mut pending,false,false,true,true));
+    assert!(!keyframe_due(&mut pending,false,true,true,true));
+    assert!(keyframe_due(&mut pending,true,false,true,true));
+}
 #[cfg(test)]mod home_policy_tests{
  use super::*;
  #[test]fn rate_bounds_and_recovery(){
@@ -375,6 +394,62 @@ pub fn cloud_b456_reorder_ms(base:u64,jitter:u64,rtt:Option<u64>,missing:bool,re
     if !missing||recovering{return base;}
     let Some(rtt)=rtt.filter(|v|*v<=100_000)else{return base;};
     base.max((rtt/1_000).saturating_add(jitter/1_000).saturating_add(8).clamp(16,80))
+}
+
+// A gap can first become visible well after the first fragment landed.
+// Give its NACK one short round trip, bounded from the original AU start.
+pub fn cloud_repair_ms(base:u64, gap_at_ms:u64, rtt_us:Option<u64>, jitter_us:u64)->Option<u64>{
+    let rtt=rtt_us.filter(|r|(1..=45_000).contains(r))?;
+    if jitter_us>8_000 || gap_at_ms>=55 {return None;}
+    Some(base.max((gap_at_ms+rtt.div_ceil(1000)+12).min(55)))
+}
+
+// Only a new reference loss after a previous recovery may advance a PLI.
+// Keep 500 ms retries within a single outage and limit exceptions to one per 2 s.
+pub fn accelerated_pli(new_loss:bool, since_pli_ms:u64, since_fast_ms:u64,
+                       rtt_us:Option<u64>, jitter_us:u64)->bool{
+    new_loss && (180..500).contains(&since_pli_ms) && since_fast_ms>=2_000
+        && rtt_us.is_some_and(|r|(1..=45_000).contains(&r)) && jitter_us<=8_000
+}
+
+pub fn direct_after_paint(mode:u8, live:bool, cached:bool, holding:bool, textures_freed:bool)->bool{
+    mode==2 && live && (cached||holding) && !textures_freed
+}
+
+#[cfg(test)]
+mod b478_tests {
+    use super::*;
+    #[test]
+    fn repair_deadline_uses_gap_time_once_and_keeps_existing_bounds(){
+        assert_eq!(cloud_repair_ms(32,17,Some(20_000),500),Some(49));
+        assert_eq!(cloud_repair_ms(32,31,Some(30_000),500),Some(55));
+        assert_eq!(cloud_repair_ms(60,12,Some(30_000),500),Some(60));
+        assert_eq!(cloud_repair_ms(32,55,Some(20_000),500),None);
+        assert_eq!(cloud_repair_ms(32,17,Some(20_000),8001),None);
+        for rtt in [None,Some(0),Some(45_001)]{
+            assert_eq!(cloud_repair_ms(32,10,rtt,1000),None);
+        }
+    }
+    #[test]
+    fn pli_exception_requires_a_distinct_loss_and_a_healthy_link(){
+        for (elapsed,allowed) in [(0,false),(179,false),(180,true),(410,true),(500,false)]{
+            assert_eq!(accelerated_pli(true,elapsed,2000,Some(21_000),500),allowed);
+        }
+        assert!(!accelerated_pli(false,200,2000,Some(21_000),500));
+        assert!(!accelerated_pli(true,200,1999,Some(21_000),500));
+        assert!(!accelerated_pli(true,200,2000,None,500));
+        assert!(!accelerated_pli(true,200,2000,Some(90_000),500));
+        assert!(!accelerated_pli(true,200,2000,Some(21_000),9000));
+    }
+    #[test]
+    fn reuse_only_valid_painted_geometry_during_live_playback(){
+        assert!(direct_after_paint(2,true,true,false,false));
+        assert!(direct_after_paint(2,true,false,true,false));
+        assert!(!direct_after_paint(2,true,false,false,false));
+        assert!(!direct_after_paint(2,true,true,false,true));
+        assert!(!direct_after_paint(2,false,true,true,false));
+        assert!(!direct_after_paint(1,true,true,false,false));
+    }
 }
 #[cfg(test)]
 mod b456_tests{

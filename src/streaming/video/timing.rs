@@ -1,6 +1,37 @@
 //! Bounded PTS mapping; never guesses frame identity.
 use std::collections::VecDeque;
 const CAP:usize=32;
+
+// Owned by the decoder worker. Maxima retain the input size of that call.
+#[derive(Default)]
+pub(crate) struct ApiWindow {
+    pub submits:u64, pub submit_us:u64, pub submit_peak:(u64,u32),
+    pub gets:u64, pub get_us:u64, pub get_peak:(u64,u32),
+}
+impl ApiWindow {
+    pub fn record(&mut self, bytes:u32, submit:Option<u64>, get:u64) {
+        if let Some(us)=submit {
+            self.submits+=1;
+            self.submit_us+=us;
+            if us>self.submit_peak.0 {self.submit_peak=(us,bytes);}
+        }
+        self.gets+=1;
+        self.get_us+=get;
+        if get>self.get_peak.0 {self.get_peak=(get,bytes);}
+    }
+}
+#[cfg(test)]
+#[test]
+fn internal_costs_keep_peak_input_and_exclude_pull_from_submit() {
+    let mut w=ApiWindow::default();
+    w.record(150714,Some(29000),2600);
+    w.record(2048,Some(10000),3200);
+    w.record(0,None,500);
+    assert_eq!((w.submits,w.submit_us,w.submit_peak),(2,39000,(29000,150714)));
+    assert_eq!((w.gets,w.get_us,w.get_peak),(3,6300,(3200,2048)));
+    let _=std::mem::take(&mut w);
+    assert_eq!((w.gets,w.submits),(0,0));
+}
 pub(crate) struct Pending<T>{items:VecDeque<(u64,T)>}
 impl<T> Pending<T>{
     pub fn new()->Self{Self{items:VecDeque::with_capacity(CAP)}}
